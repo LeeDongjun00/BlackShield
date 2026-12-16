@@ -15,7 +15,80 @@ public final class BrowserActivity extends Surface {
     private TextView host;
     private Dialog prompt;
     private BrowserFilter filter;
-    private ImageView shield;
+    private ImageView shield,tools;
+    private final BrowserPolicy policy=new BrowserPolicy();
+    private Runnable pendingDownload;
+    private Dialog navigation;
+    private boolean galleryOpened;
+    void galleryOpened(){galleryOpened=true;}
+    private static final String DENY_NOTIFICATIONS="""
+        (() => {
+          if (typeof Notification === 'undefined') return;
+          try {
+            Object.defineProperty(Notification,'requestPermission',{value: callback => {
+              if (typeof callback === 'function') callback('denied');
+              return Promise.resolve('denied');
+            }});
+          } catch {}
+        })()
+        """;
+
+    private void openTools(){
+        String address=web.getUrl();
+        if(allowed(address))new BrowserTools(this,web,filter,address,this::downloads,this::showFilter).show(pendingDownload!=null);
+    }
+    private void downloads(){
+        Runnable request=pendingDownload;
+        if(request==null){
+            sheet("다운로드 보호","직접 누른 링크는 격리 확인창을 엽니다. 자동 요청이나 출처를 확인하기 어려운 다운로드는 저장하지 않고 최근 한 건만 보류합니다.",(b,d)->{});
+            return;
+        }
+        pendingDownload=null;
+        tools.setColorFilter(ACCENT);
+        request.run();
+    }
+    private void downloadRequest(String url,String agent,String disposition,String mime,long length){
+        if(!allowed(url)||isDestroyed()||isFinishing())return;
+        if(policy.consume(url,android.os.SystemClock.elapsedRealtime())){
+            confirm(url,agent,disposition,mime,length);
+            return;
+        }
+        if(pendingDownload==null)Toast.makeText(this,"다운로드 보류 · 도구에서 확인하세요.",Toast.LENGTH_SHORT).show();
+        String source=web.getUrl();
+        pendingDownload=()->{
+            if(source!=null&&source.equals(web.getUrl()))confirm(url,agent,disposition,mime,length);
+            else Toast.makeText(this,"페이지가 바뀌어 요청을 취소했어요.",Toast.LENGTH_SHORT).show();
+        };
+        tools.setColorFilter(AMBER);
+    }
+    private boolean navigate(WebView v,WebResourceRequest request){
+        String target=request.getUrl().toString();
+        if(!allowed(target))return true;
+        if(!request.isForMainFrame())return false;
+        String destination=request.getUrl().getHost();
+        if(filter.blockNavigation(destination)){
+            filter.blocked.incrementAndGet();
+            return true;
+        }
+        String source=v.getUrl();
+        String current=filter.currentHost();
+        if(BrowserPolicy.ask(current,destination,request.hasGesture(),filter.strong(current))){
+            if(navigation!=null&&navigation.isShowing())return true;
+            if(!"GET".equalsIgnoreCase(request.getMethod()))return true;
+            navigation=sheet("다른 사이트로 이동",current+"\n→ "+destination+"\n\n"+target,(b,d)->{
+                add(b,button("이번만 이동",R.drawable.ic_route,true,()->{
+                    d.dismiss();
+                    if(!java.util.Objects.equals(source,v.getUrl()))return;
+                    policy.clicked(target,android.os.SystemClock.elapsedRealtime());
+                    v.loadUrl(target);
+                }),16);
+                add(b,button("현재 페이지 유지",0,false,d::dismiss),8);
+            });
+            return true;
+        }
+        if(request.hasGesture())policy.clicked(target,android.os.SystemClock.elapsedRealtime());
+        return false;
+    }
     private static final String HIDE_ADS="""
         (() => {
           if (!document.head || document.getElementById('blackshield-ad-style')) return;
@@ -46,6 +119,15 @@ public final class BrowserActivity extends Surface {
                 updateShield(domain);
                 web.reload();
             }),16);
+            add(body,label("기본은 자동 외부 이동을 확인합니다. 강력은 직접 누른 외부 링크도 확인하고 추가 광고 영역을 숨깁니다.",14,MUTED,false),16);
+            boolean strong=filter.strong(domain);
+            add(body,button(strong?"기본 모드 적용":"강력 모드 적용",R.drawable.ic_filter,false,()->{
+                dialog.dismiss();
+                if(!address.equals(web.getUrl()))return;
+                filter.setStrong(domain,!strong);
+                updateShield(domain);
+                web.reload();
+            }),10);
             add(body,label("AdAway default blocklist · Kicelo, Dominik Schuermann 및 기여자 · CC BY 3.0",12,MUTED,false),16);
         });
     }
@@ -70,6 +152,9 @@ public final class BrowserActivity extends Surface {
         weight(bar,host);
         filter=new BrowserFilter(getAssets());
         shield=tool(R.drawable.ic_filter,"광고 차단 켜짐",this::showFilter);
+        tools=tool(R.drawable.ic_apps,"브라우저 도구",this::openTools);
+        tools.setColorFilter(ACCENT);
+        bar.addView(tools,d(48),d(48));
         bar.addView(shield,d(48),d(48));
         bar.addView(tool(R.drawable.ic_bookmark,"현재 사이트 저장",this::saveSite),d(48),d(48));
         bar.addView(tool(R.drawable.ic_close,"브라우저 닫기",this::finish),d(48),d(48));add(frame,bar,0);
@@ -83,18 +168,14 @@ public final class BrowserActivity extends Surface {
         settings.setSupportMultipleWindows(false);settings.setJavaScriptCanOpenWindowsAutomatically(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         web.setWebChromeClient(new WebChromeClient(){
+            @Override public void onPermissionRequest(PermissionRequest request){request.deny();}
             @Override public void onProgressChanged(WebView view,int value){
                 progress.setProgress(value);progress.setVisibility(value==100?View.INVISIBLE:View.VISIBLE);
             }
         });
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
-                if(!allowed(r.getUrl().toString()))return true;
-                if(r.isForMainFrame() && filter.blockNavigation(r.getUrl().getHost())){
-                    filter.blocked.incrementAndGet();
-                    return true;
-                }
-                return false;
+                return navigate(v,r);
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
                 String scheme=r.getUrl().getScheme();
@@ -106,11 +187,20 @@ public final class BrowserActivity extends Surface {
                     new java.io.ByteArrayInputStream(new byte[0]));
             }
             @Override public void onPageFinished(WebView v,String location){
-                if(location!=null && location.equals(v.getUrl()) && filter.enabled(android.net.Uri.parse(location).getHost()))
-                    v.evaluateJavascript(HIDE_ADS,null);
+                if(location==null || !location.equals(v.getUrl()))return;
+                v.evaluateJavascript(DENY_NOTIFICATIONS,null);
+                String domain=android.net.Uri.parse(location).getHost();
+                if(filter.enabled(domain))
+                    v.evaluateJavascript(filter.strong(domain)
+                        ?HIDE_ADS.replace(".ad-slot {",".ad-slot, .sponsored, [id^=\"ad-container-\"], [data-ad-unit] {")
+                        :HIDE_ADS,null);
             }
             @Override public void onPageStarted(WebView v,String location,android.graphics.Bitmap icon){
                 String domain=android.net.Uri.parse(location).getHost();
+                if(navigation!=null)navigation.dismiss();
+                galleryOpened=false;
+                pendingDownload=null;
+                tools.setColorFilter(ACCENT);
                 host.setText(domain);
                 filter.start(domain);
                 updateShield(domain);
@@ -119,7 +209,7 @@ public final class BrowserActivity extends Surface {
                 if(r.isForMainFrame())Toast.makeText(BrowserActivity.this,R.string.browser_error,Toast.LENGTH_LONG).show();
             }
         });
-        web.setDownloadListener(this::confirm);
+        web.setDownloadListener(this::downloadRequest);
         getOnBackPressedDispatcher().addCallback(this,new OnBackPressedCallback(true){
             @Override public void handleOnBackPressed(){back();}
         });
@@ -131,7 +221,17 @@ public final class BrowserActivity extends Surface {
         host.setText(filter.currentHost());
         updateShield(filter.currentHost());
     }
-    private void back(){if(web.canGoBack())web.goBack();else finish();}
+    private void back(){
+        if(!galleryOpened){pageBack();return;}
+        String address=web.getUrl();
+        web.evaluateJavascript("document.dispatchEvent(new Event('blackshield-back',{cancelable:true}))",result->{
+            if(isDestroyed()||isFinishing()||!java.util.Objects.equals(address,web.getUrl()))return;
+            if("false".equals(result))return;
+            galleryOpened=false;
+            pageBack();
+        });
+    }
+    private void pageBack(){if(web.canGoBack())web.goBack();else finish();}
     private void saveSite(){
         String address=web.getUrl();
         if(!allowed(address))return;
