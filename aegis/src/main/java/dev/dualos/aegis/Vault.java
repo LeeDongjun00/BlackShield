@@ -243,7 +243,7 @@ final class Vault {
                     row.put("state",Inspector.HOLD).put("reason","게임 파일 모드에서 APK 반출 제한");
             }
             r.put("referenceSource","user").put("checkedAt",System.currentTimeMillis());
-        }catch(Exception e){r.put("error",e.getMessage()==null?"검사 실패":e.getMessage());}
+        }catch(Exception e){r.remove("items");r.put("error",e.getMessage()==null?"검사 실패":e.getMessage());}
         WatchList.apply(r,watch.entries());
         JSONArray checked=r.optJSONArray("items");
         JSONObject receipts=r.optJSONObject("exports");
@@ -280,34 +280,48 @@ final class Vault {
             ParcelFileDescriptor in=ParcelFileDescriptor.open(data(id),ParcelFileDescriptor.MODE_READ_ONLY);
             ParcelFileDescriptor out=stage==null?null:ParcelFileDescriptor.open(stage,ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_TRUNCATE|ParcelFileDescriptor.MODE_WRITE_ONLY)){
             if(!latch.await(12,TimeUnit.SECONDS)||remote[0]==null)throw new IOException("검사기 연결 시간 초과");
-            return new JSONObject(remote[0].inspect(in,name,ref,index,out,scratch));
+            return ReportTransport.unpack(remote[0].inspect(in,name,ref,index,out,scratch),work);
         }finally{work.delete();context.unbindService(link);}
     }
     String export(String id,int index,Uri dest)throws Exception{
         JSONObject rec=load(id);WatchList.apply(rec,watch.entries());
         JSONArray items=rec.getJSONArray("items");JSONObject row=find(items,index);
-        if(!Inspector.PASS.equals(row.getString("state"))) throw new IOException("반출할 수 없는 파일입니다.");
+        boolean image=ComicPage.IMAGE.equals(row.getString("state"));
+        if(rec.has("error")||!image&&!Inspector.PASS.equals(row.getString("state"))) throw new IOException("반출할 수 없는 파일입니다.");
         File stage=File.createTempFile("export-",".tmp",root);
         try{
             JSONObject report=inspect(id,rec.getString("name"),rec.optString("ref"),index,stage);
+            WatchList.apply(report,watch.entries());
             JSONObject current=find(report.getJSONArray("items"),index);
             String hash=row.getString("sha");
             String demo=Inspector.hex(Inspector.digest().digest(Samples.rom()));
-            if(!hash.equals(demo) && !Inspector.matchesReference(hash,rec.optString("ref")))
+            if(!image&&!hash.equals(demo) && !Inspector.matchesReference(hash,rec.optString("ref")))
                 throw new IOException("신뢰한 원본 지문이 없습니다.");
-            if(!Inspector.PASS.equals(current.getString("state"))||!hash.equals(current.getString("sha"))||
+            if(!row.getString("state").equals(current.getString("state"))||!hash.equals(current.getString("sha"))||
+                !row.getString("name").equals(current.getString("name"))||row.getLong("size")!=current.getLong("size")||
+                !row.optString("parentSha").equals(current.optString("parentSha"))||
                 !rec.getString("sha").equals(report.optString("sha")))throw new IOException("재검증 실패 · 격리 유지");
+            String outputHash=image?current.getString("pngSha"):hash;
+            if(image&&(stage.length()<20||stage.length()>64L*Inspector.MIB||watch.entries().contains(outputHash)||Inspector.deny(outputHash)!=null))
+                throw new IOException("PNG 검증 실패");
             try(InputStream in=new FileInputStream(stage)){
-                if(!hash.equals(Inspector.copy(in,null,Inspector.MAX_FILE)))throw new IOException("반출 전 지문 불일치");
+                if(!outputHash.equals(Inspector.copy(in,null,Inspector.MAX_FILE)))throw new IOException("반출 전 지문 불일치");
             }
             try(InputStream in=new FileInputStream(stage);OutputStream out=context.getContentResolver().openOutputStream(dest,"wt")){
                 if(out==null)throw new IOException("목적지를 열 수 없습니다.");Inspector.copy(in,out,Inspector.MAX_FILE);
             }
             try(InputStream in=context.getContentResolver().openInputStream(dest)){
-                if(in==null||!hash.equals(Inspector.copy(in,null,Inspector.MAX_FILE)))throw new IOException("저장 결과 검증 실패 · 격리 원본 보존");
+                if(in==null||!outputHash.equals(Inspector.copy(in,null,Inspector.MAX_FILE)))throw new IOException("저장 결과 검증 실패 · 격리 원본 보존");
             }
             JSONObject receipts=rec.optJSONObject("exports");if(receipts==null)receipts=new JSONObject();
             receipts.put(hash,System.currentTimeMillis());rec.put("exports",receipts);
+            if(image){
+                JSONObject outputs=rec.optJSONObject("pngExports");
+                if(outputs==null)outputs=new JSONObject();
+                JSONObject history=outputs.optJSONObject(hash);
+                if(history==null)history=new JSONObject();
+                history.put(outputHash,true);outputs.put(hash,history);rec.put("pngExports",outputs);
+            }
             row.put("exported",true);save(rec);return "저장한 복사본의 SHA-256이 일치합니다.";
         }finally{stage.delete();}
     }

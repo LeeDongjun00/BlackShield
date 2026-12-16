@@ -25,7 +25,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
     private Dialog downloadPrompt;
     private Vault.DownloadApproval shownDownload;
     private final androidx.activity.OnBackPressedCallback navigateBack=new androidx.activity.OnBackPressedCallback(false) {
-        @Override public void handleOnBackPressed(){go("vault","");}
+        @Override public void handleOnBackPressed(){go(tab.equals("lab")?"settings":"vault","");}
     };
 
     @Override public void onCreate(Bundle state){
@@ -93,10 +93,15 @@ public final class MainActivity extends Surface implements Vault.Listener {
             banner.addView(tool(R.drawable.ic_close,"메시지 닫기",()->{vault.message="";render();}),d(48),d(48));add(body,banner,6);
         }
         if(!selected.isEmpty()){try{detail(vault.load(selected));}catch(Exception e){selected="";home();}}
-        else if(tab.equals("lab"))lab();else home();
+        else if(tab.equals("lab"))lab();else if(tab.equals("settings"))settings();else home();
         if(tab.equals("vault")&&selected.isEmpty())addLinkComposer();
         LinearLayout nav=box(true);nav.setBackgroundColor(PANEL);pad(nav,20,8);navButton(nav,"격리함","vault",R.drawable.ic_tray);
-        nav.addView(new View(this),d(8),1);navButton(nav,"검사 체험","lab",R.drawable.ic_lab);frame.addView(nav,-1,-2);
+        gap(nav,10);
+        boolean inSettings=!tab.equals("vault");
+        ImageView gear=tool(R.drawable.ic_settings,"설정",()->go("settings",""));
+        gear.setSelected(inSettings);gear.setColorFilter(inSettings?ACCENT:MUTED);
+        if(inSettings)gear.setBackground(shape(WELL,0,24));
+        nav.addView(gear,d(48),d(48));frame.addView(nav,-1,-2);
         ScrollView target=scroll;target.post(()->target.scrollTo(0,oldY));
     }
     void navButton(LinearLayout nav,String title,String key,int icon){
@@ -105,7 +110,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
         b.addView(icon(icon,color),d(19),d(19));gap(b,8);b.addView(label(title,14,color,active));
         touch(b,active?WELL:PANEL,0,24,()->go(key,""));b.setSelected(active);weight(nav,b);
     }
-    void go(String key,String id){tab=key;selected=id;scroll=null;render();}
+    void go(String key,String id){tab=key;selected=id;resultPage=resultFilter=0;scroll=null;render();}
     void home(){
         List<JSONObject> records=vault.records();
         LinearLayout hero=featurePanel(),row=box(true),count=box(false),number=box(true);
@@ -148,7 +153,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
         List<SavedSites.Site> sites=links.stream().filter(site->site.download()==downloads)
             .collect(java.util.stream.Collectors.toList());
         LinearLayout heading=box(true);
-        weight(heading,label(downloads?"ROM 다운로드 링크":"저장한 사이트",21,FG,true));
+        weight(heading,label(downloads?"다운로드 링크":"저장한 사이트",21,FG,true));
         add(body,heading,36);
         if(sites.isEmpty()){
             add(body,label(downloads?"저장한 다운로드 링크가 없습니다.":"저장한 사이트가 없습니다.",15,MUTED,false),10);
@@ -221,11 +226,11 @@ public final class MainActivity extends Surface implements Vault.Listener {
         java.net.URL address;
         try{address=SharedLink.fromText(field.getText().toString());}
         catch(IOException e){field.setError(e.getMessage());return;}
-        boolean looksLikeRom=address.getPath().toLowerCase(Locale.ROOT)
-            .matches(".*\\.(zip|7z|rar|iso|chd|cso|pbp|bin|cue|nes|sfc|smc|gb|gbc|gba|nds|n64|z64|v64|gcm|rvz|rom)$");
+        boolean isDownload=address.getPath().toLowerCase(Locale.ROOT)
+            .matches(".*\\.(cbz|pdf|jpe?g|png|webp|zip|7z|rar|iso|chd|cso|pbp|bin|cue|nes|sfc|smc|gb|gbc|gba|nds|n64|z64|v64|gcm|rvz|rom)$");
         getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(),0);
-        if(looksLikeRom){saveLink(field,address,true);return;}
-        sheet("사이트로 저장하시겠습니까?","ROM 다운로드 링크가 아닙니다.\n"+address,(b,d)->{
+        if(isDownload){saveLink(field,address,true);return;}
+        sheet("사이트로 저장하시겠습니까?","다운로드 링크가 아닙니다.\n"+address,(b,d)->{
             LinearLayout actions=box(true);
             weight(actions,button("아니오",0,false,d::dismiss));gap(actions,8);
             weight(actions,button("예",0,true,()->{d.dismiss();saveLink(field,address,false);}));
@@ -238,7 +243,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
             return;
         }
         field.setText("");render();
-        Toast.makeText(this,download?"ROM 다운로드 링크에 저장했습니다.":"사이트에 저장했습니다.",Toast.LENGTH_SHORT).show();
+        Toast.makeText(this,download?"다운로드 링크에 저장했습니다.":"사이트에 저장했습니다.",Toast.LENGTH_SHORT).show();
     }
     void confirmSavedDownload(SavedSites.Site site){
         sheet("격리함에 받을까요?",site.address().toString(),(b,d)->
@@ -263,16 +268,51 @@ public final class MainActivity extends Surface implements Vault.Listener {
         JSONArray a=r.optJSONArray("items");if(a==null||r.has("error"))return "미완료";
         String summary="반출 가능";
         for(int i=0;i<a.length();i++){String v=a.optJSONObject(i).optString("state");
+            if(v.equals(ComicPage.IMAGE)&&summary.equals("반출 가능"))summary="PNG 저장";
             if(v.equals(Inspector.BLOCK))return "차단";
             if(v.equals(Inspector.TEST))summary="시험 탐지";else if(v.equals(Inspector.HOLD)&&!summary.equals("시험 탐지"))summary="보류";}
         return summary;
     }
     int tint(String s){return s.equals("반출 가능")?MINT:s.equals("차단")?RED:AMBER;}
-    String titleOf(String s){return switch(s){case Inspector.PASS->"반출 가능";case Inspector.TEST->"시험 탐지";case Inspector.BLOCK->"차단";default->"보류";};}
+    String titleOf(String s){return switch(s){case ComicPage.IMAGE->"PNG 저장";case Inspector.PASS->"반출 가능";case Inspector.TEST->"시험 탐지";case Inspector.BLOCK->"차단";default->"보류";};}
     static String bytes(long n){return n>=1048576?String.format(Locale.ROOT,"%.1f MiB",n/1048576.0):n>=1024?String.format(Locale.ROOT,"%.1f KiB",n/1024.0):n+" B";}
-    void filters(){sheet("표시할 항목","",(b,d)->{for(String s:new String[]{"전체","반출 가능","보류","차단","시험 탐지","미완료"})
+    void filters(){sheet("표시할 항목","",(b,d)->{for(String s:new String[]{"전체","반출 가능","PNG 저장","보류","차단","시험 탐지","미완료"})
         {boolean active=s.equals(filter);LinearLayout option=box(true);option.setMinimumHeight(d(48));pad(option,14,6);weight(option,label(s,16,active?ACCENT:FG,active));
         if(active)option.addView(label("✓",18,ACCENT,true));touch(option,active?WELL:PANEL,0,12,()->{filter=s;d.dismiss();render();});option.setSelected(active);add(b,option,3);}});}
+    private int resultPage,resultFilter;
+    static final int PAGE_SIZE=30;
+    void page(int number){resultPage=Math.max(0,number);scroll=null;render();}
+    List<JSONObject> pageRows(JSONArray rows){
+        List<JSONObject> visible=new ArrayList<>();
+        int images=0;
+        for(int i=0;i<rows.length();i++)if(ComicPage.IMAGE.equals(rows.optJSONObject(i).optString("state")))images++;
+        if(images==0)resultFilter=0;
+        if(images>0){
+            String[] groups={"전체 "+rows.length(),"이미지 "+images,"기타 "+(rows.length()-images)};
+            add(body,button(groups[resultFilter]+" · 표시 항목 선택",R.drawable.ic_filter,false,()->
+                sheet("검사 결과 필터","",(b,d)->{
+                    for(int i=0;i<groups.length;i++){
+                        int choice=i;
+                        add(b,button(groups[i],0,i==resultFilter,()->{d.dismiss();resultFilter=choice;page(0);}),6);
+                    }
+                })),10);
+        }
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(resultFilter==0||(resultFilter==1)==ComicPage.IMAGE.equals(row.optString("state")))visible.add(row);
+        }
+        int last=Math.max(0,(visible.size()-1)/PAGE_SIZE);
+        resultPage=Math.min(resultPage,last);
+        if(last>0){
+            LinearLayout pager=box(true);
+            View prev=button("이전",0,false,()->page(resultPage-1)),next=button("다음",0,false,()->page(resultPage+1));
+            prev.setEnabled(resultPage>0);next.setEnabled(resultPage<last);
+            prev.setAlpha(prev.isEnabled()?1f:.4f);next.setAlpha(next.isEnabled()?1f:.4f);
+            weight(pager,prev);TextView number=label((resultPage+1)+" / "+(last+1),14,FG,true);
+            pad(number,14,0);pager.addView(number);weight(pager,next);add(body,pager,10);
+        }
+        return visible.subList(resultPage*PAGE_SIZE,Math.min(visible.size(),(resultPage+1)*PAGE_SIZE));
+    }
     void detail(JSONObject rec){
         String id=rec.optString("id");LinearLayout h=box(true);h.addView(tool(R.drawable.ic_back,"격리함으로",()->go("vault","")),d(48),d(48));
         if(rec.optBoolean("exportAlert"))add(body,label("이전에 반출한 파일에서 위험 지문이 확인됐습니다.",16,RED,true),8);
@@ -284,13 +324,14 @@ public final class MainActivity extends Surface implements Vault.Listener {
         if(rows==null){add(body,label(rec.optString("error","검사 미완료"),16,AMBER,true),24);}
         else {
             add(body,label("검사 결과  "+rows.length(),16,MUTED,true),22);
-            if(rows.length()>0&&!rec.has("error"))add(body,button("AI에 물어볼 내용 복사",0,false,()->copyReport(rec,rows)),8);
-            for(int i=0;i<rows.length();i++){
-                JSONObject r=rows.optJSONObject(i);String state=titleOf(r.optString("state"));LinearLayout card=panel();
+            if(rows.length()>0&&rows.length()<=PAGE_SIZE&&!rec.has("error"))add(body,button("AI에 물어볼 내용 복사",0,false,()->copyReport(rec,rows)),8);
+            for(JSONObject r:pageRows(rows)){
+                String state=titleOf(r.optString("state"));LinearLayout card=panel();
                 resultRow(card,r.optString("name"),r.optString("kind"),state);add(card,label(r.optString("reason"),15,MUTED,false),10);
                 touch(card,PANEL,0,18,()->item(rec,r));
                 if(r.optBoolean("exported"))add(card,label("저장 검증 완료",14,MINT,true),6);
                 if(Inspector.PASS.equals(r.optString("state")))add(card,button("복사본 저장",R.drawable.ic_down,true,()->export(rec,r)),12);
+                if(ComicPage.IMAGE.equals(r.optString("state")))add(card,button("이 페이지만 PNG로 저장",R.drawable.ic_down,true,()->export(rec,r)),12);
                 add(body,card,9);
             }
         }
@@ -330,7 +371,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
             if(row.has("cert"))text.append("\n서명 인증서 SHA-256: ").append(row.optString("cert"));
         }
         android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
-        clipboard.setPrimaryClip(ClipData.newPlainText("정밀검사 결과",text.toString()));
+        clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.app_name)+" 검사 결과",text.toString()));
         if(Build.VERSION.SDK_INT<33)Toast.makeText(this,"질문을 복사했습니다.",Toast.LENGTH_SHORT).show();
     }
     void reference(JSONObject rec,JSONObject r){
@@ -342,11 +383,53 @@ public final class MainActivity extends Surface implements Vault.Listener {
             task("원본 대조 중",false,()->vault.rescan(rec.optString("id"),refs));return null;
         });
     }
+    void settings(){
+        add(body,label("설정",26,FG,true),4);
+        add(body,label("화면",14,MUTED,true),24);
+        LinearLayout appearance=panel();
+        Switch mode=new Switch(this);
+        mode.setText("라이트 모드");mode.setTextColor(FG);mode.setTextSize(16);
+        mode.setMinimumHeight(d(48));mode.setChecked(light);
+        mode.setOnCheckedChangeListener((v,checked)->{
+            if(checked==light)return;
+            getSharedPreferences("appearance",MODE_PRIVATE).edit().putBoolean("light",checked).apply();
+            recreate();
+        });
+        pad(appearance,18,6);add(appearance,mode,0);add(body,appearance,8);
+        add(body,label("검사",14,MUTED,true),22);
+        LinearLayout demo=box(true);pad(demo,18,16);
+        demo.addView(icon(R.drawable.ic_lab,ACCENT),d(22),d(22));gap(demo,14);
+        LinearLayout copy=box(false);
+        add(copy,label("검사 체험",16,FG,true),0);
+        add(copy,label("내장 샘플로 격리와 검사 과정 살펴보기",14,MUTED,false),5);
+        weight(demo,copy);gap(demo,8);demo.addView(icon(R.drawable.ic_chevron,MUTED),d(18),d(18));
+        touch(demo,PANEL,0,18,()->go("lab",""));add(body,demo,8);
+        try{
+            String version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
+            add(body,label(getString(R.string.app_name)+"  ·  "+version,13,MUTED,false),24);
+        }catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+    }
+    LinearLayout silverScan(){
+        LinearLayout scan=box(true);scan.setMinimumHeight(d(50));scan.setGravity(Gravity.CENTER);pad(scan,12,8);
+        int ink=0xff19232f;
+        scan.addView(icon(R.drawable.ic_lab,ink),d(19),d(19));gap(scan,9);
+        scan.addView(label("혼합 ZIP 검사",15,ink,true));
+        android.graphics.drawable.GradientDrawable metal=new android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+            new int[]{0xffaeb7c2,0xffe2e6eb,0xfffafbfd,0xffc7ced6,0xffacb5c0,0xffe0e5eb});
+        metal.setCornerRadius(d(14));metal.setStroke(d(1),light?0xff99a4b1:0xffe4e9ef);
+        scan.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x3319232f),metal,null));
+        scan.setFocusable(true);scan.setOnClickListener(v->demo(-1));return scan;
+    }
     void lab(){
+        LinearLayout head=box(true);
+        head.addView(tool(R.drawable.ic_back,"설정으로 돌아가기",()->go("settings","")),d(48),d(48));
+        weight(head,label("검사 체험",21,FG,true));add(body,head,0);
         LinearLayout hero=featurePanel(),r=box(true),t=box(false);
         add(t,label(getString(R.string.mixed_archive),28,FG,true),0);add(t,label(getString(R.string.sample_contents),15,MUTED,false),6);
         weight(r,t);crest(r,72);add(hero,r,0);
-        add(hero,button("혼합 ZIP 검사",R.drawable.ic_lab,true,()->demo(-1)),12);add(body,hero,4);
+        add(hero,silverScan(),12);add(body,hero,4);
         LinearLayout bar=box(true);weight(bar,label("개별 샘플",21,FG,true));bar.addView(tool(R.drawable.ic_info,"체험 안내",()->info("체험 안내","세 가지 위협을 나타내는 텍스트 표식과 비교용 ROM입니다. 실제 권한 요청·명령 실행·입력 수집 없이 파일 수신부터 판정과 선택 반출까지 체험합니다.")),d(48),d(48));add(body,bar,22);
         LinearLayout list=box(false);list.setBackground(shape(PANEL,0,18));list.setClipToOutline(true);
         for(int i=0;i<4;i++){final int n=i;LinearLayout card=panel();tile(card,i==3?"정상 비교용 ROM":Samples.LABELS[i],i==3?"원본 대조":"모의 표식 검사",i==3?MINT:MUTED);
@@ -376,10 +459,11 @@ public final class MainActivity extends Surface implements Vault.Listener {
     void pick(){if(!vault.phase.isEmpty())return;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,11);}
     void export(JSONObject r,JSONObject item){
         if(!vault.phase.isEmpty())return;
-        sheet("일반 보관함에 저장할까요?",item.optString("name")+"\n저장 후 파일 지문을 다시 확인합니다.",(b,d)->add(b,button("저장 위치 선택",R.drawable.ic_down,true,()->{
+        boolean image=ComicPage.IMAGE.equals(item.optString("state"));
+        sheet("일반 보관함에 저장할까요?",item.optString("name")+(image?"\n선택한 한 장을 PNG로 변환합니다. 원본과 다른 항목은 격리함에 남습니다.":"")+"\n저장 후 파일 지문을 다시 확인합니다.",(b,d)->add(b,button("저장 위치 선택",R.drawable.ic_down,true,()->{
             d.dismiss();exportId=r.optString("id");exportIndex=item.optInt("index");String n=new File(item.optString("name")).getName();
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,n),12);}),16));
+                .setType(image?"image/png":"application/octet-stream").putExtra(Intent.EXTRA_TITLE,image?"BlackShield-"+item.optString("sha").substring(0,12)+".png":n),12);}),16));
     }
     @Override protected void onActivityResult(int req,int code,Intent result){
         super.onActivityResult(req,code,result);if(code!=RESULT_OK||result==null)return;

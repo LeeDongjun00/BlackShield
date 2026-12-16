@@ -125,7 +125,7 @@ public final class DeviceChecks extends Instrumentation {
         File tmp=File.createTempFile("scratch-",".tmp",getTargetContext().getCacheDir());
         try(ParcelFileDescriptor src=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY);
             ParcelFileDescriptor scratch=ParcelFileDescriptor.open(tmp,ParcelFileDescriptor.MODE_READ_WRITE)){
-            JSONObject result=new JSONObject(service.inspect(src,file.getName(),"",-2,null,scratch));
+            JSONObject result=ReportTransport.unpack(service.inspect(src,file.getName(),"",-2,null,scratch),tmp);
             if(result.has("error"))throw new IOException(result.optString("error"));
             return result;
         }finally{tmp.delete();}

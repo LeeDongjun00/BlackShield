@@ -87,7 +87,7 @@ public final class BrowserActivity extends Surface {
         String name=Inspector.clean(URLUtil.guessFileName(url,disposition,mime));
         String detail=name+"\n"+android.net.Uri.parse(url).getHost()+(length>0?"  ·  "+MainActivity.bytes(length):"");
         prompt=sheet(getString(R.string.download_detected),detail,(b,dialog)->{
-            CheckBox game=new CheckBox(this);game.setText("게임 파일만 받기");game.setTextColor(FG);
+            CheckBox game=new CheckBox(this);game.setText("설치 파일·스크립트 수신 제한");game.setTextColor(FG);
             game.setChecked(!name.toLowerCase(java.util.Locale.ROOT).endsWith(".apk"));add(b,game,8);
             add(b,button(getString(R.string.capture),R.drawable.ic_down,true,()->{
             setResult(RESULT_OK,new Intent().putExtra("url",url).putExtra("page",page).putExtra("agent",agent)

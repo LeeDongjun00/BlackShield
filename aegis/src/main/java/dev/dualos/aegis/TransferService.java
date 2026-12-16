@@ -24,7 +24,7 @@ public final class TransferService extends Service {
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE);
         startForeground(15,new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_down)
-            .setContentTitle("정밀검사 · 격리 다운로드").setContentText("진행 상황 보기").setContentIntent(open).setOngoing(true).build());
+            .setContentTitle(getString(R.string.share)).setContentText("진행 상황 보기").setContentIntent(open).setOngoing(true).build());
         Vault vault=Vault.get(this);
         if(intent==null||intent.getStringExtra("url")==null){stopSelf();return START_NOT_STICKY;}
         if(!vault.start("격리 다운로드 준비 중",()->{
