@@ -169,6 +169,81 @@ public class InterfaceTest {
             "게임]("+url+")").toString());
         assertThrows(java.io.IOException.class,()->SharedLink.fromText("설명만 있습니다"));
     }
+    private android.webkit.WebResourceRequest request(String url,boolean main){
+        return new android.webkit.WebResourceRequest(){
+            public android.net.Uri getUrl(){return android.net.Uri.parse(url);}
+            public boolean isForMainFrame(){return main;}
+            public boolean isRedirect(){return true;}
+            public boolean hasGesture(){return false;}
+            public String getMethod(){return "GET";}
+            public java.util.Map<String,String> getRequestHeaders(){return java.util.Collections.emptyMap();}
+        };
+    }
+    @Test public void browserFiltersNetworksWithoutMatchingPathsOrSimilarDomains(){
+        BrowserFilter filter=new BrowserFilter(org.robolectric.RuntimeEnvironment.getApplication().getAssets());
+        filter.start("example.org");
+        assertTrue(filter.blockRequest("analytics.163.com"));
+        assertTrue(filter.blockRequest("new.DOUBLECLICK.net."));
+        assertFalse(filter.blockNavigation("notdoubleclick.net"));
+        assertFalse(filter.blockRequest("doubleclick.net.example.org"));
+        assertFalse(filter.blockRequest("cdn.example.org"));
+        assertFalse(filter.blockRequest(null));
+    }
+    @Test public void exceptionsApplyToSourceOnlyAndSurviveRecreation(){
+        var assets=org.robolectric.RuntimeEnvironment.getApplication().getAssets();
+        BrowserFilter filter=new BrowserFilter(assets);
+        filter.start("popads.net");
+        filter.toggle("POPADS.net.");
+        assertFalse(filter.blockRequest("doubleclick.net"));
+        filter.start("example.org");
+        assertTrue(filter.blockNavigation("popads.net"));
+        assertTrue(filter.blockRequest("popads.net"));
+        assertTrue(filter.blockNavigation("analytics.163.com"));
+        filter.blocked.set(3);
+        var saved=new android.os.Bundle();
+        filter.save(saved);
+        var restored=new BrowserFilter(assets);
+        assertTrue(restored.enabled("popads.net"));
+        restored.restore(saved);
+        assertEquals(3,restored.blocked.get());
+        assertTrue(restored.blockNavigation("popads.net"));
+        restored.start("popads.net");
+        assertFalse(restored.enabled("popads.net"));
+        assertFalse(restored.blockRequest("doubleclick.net"));
+        restored.toggle("popads.net");
+        assertTrue(restored.blockRequest("doubleclick.net"));
+    }
+    @Test public void browserAdExceptionsAreLocalAndKeepSchemeRestrictions(){
+        var intent=new android.content.Intent().putExtra("url","https://example.org/game");
+        BrowserActivity a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
+        android.webkit.WebView web=a.findViewById(R.id.browser_view);
+        var client=web.getWebViewClient();
+        var ad=request("https://ad.doubleclick.net/ad.js",false);
+        var jump=request("https://popads.net/offer",true);
+        assertEquals(403,client.shouldInterceptRequest(web,ad).getStatusCode());
+        assertTrue(client.shouldOverrideUrlLoading(web,jump));
+        assertNull(client.shouldInterceptRequest(web,request("https://cdn.example.org/doubleclick.net/page.png",false)));
+        assertFalse(client.shouldOverrideUrlLoading(web,request("https://cdn.example.org/file.zip",true)));
+        client.onPageFinished(web,web.getUrl());
+        ShadowWebView shadow=Shadow.extract(web);
+        assertTrue(shadow.getLastEvaluatedJavascript().contains("adsbygoogle"));
+        View root=a.getWindow().getDecorView();
+        control(root,"광고 차단 켜짐").performClick();
+        Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        ((View)find(dialog.getWindow().getDecorView(),"이 사이트에서 끄기").getParent()).performClick();
+        assertNull(client.shouldInterceptRequest(web,ad));
+        assertFalse(client.shouldOverrideUrlLoading(web,jump));
+        assertTrue(client.shouldOverrideUrlLoading(web,request("intent://example.org",true)));
+        assertTrue(client.shouldOverrideUrlLoading(web,request("http://example.org",true)));
+        client.onPageStarted(web,"https://other.example.org",null);
+        assertNotNull(client.shouldInterceptRequest(web,ad));
+        client.onPageStarted(web,"https://example.org/game",null);
+        assertNull(client.shouldInterceptRequest(web,ad));
+        control(root,"광고 차단 꺼짐").performClick();
+        dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        ((View)find(dialog.getWindow().getDecorView(),"이 사이트에서 켜기").getParent()).performClick();
+        assertNotNull(client.shouldInterceptRequest(web,ad));
+    }
     @Test public void browserConfirmsHttpsAttachmentBeforeReturningIt(){
         var intent=new android.content.Intent().putExtra("url","https://example.org/game");
         BrowserActivity a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
