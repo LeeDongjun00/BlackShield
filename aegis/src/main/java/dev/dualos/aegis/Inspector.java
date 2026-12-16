@@ -48,6 +48,8 @@ final class Inspector {
     }
 
     private static class Part {
+        Buffer capture;
+        PdfSignals pdf;
         final String name;
         final int index;
         final boolean[] seen = new boolean[TOKENS.length];
@@ -87,7 +89,21 @@ final class Inspector {
             if(p.size<p.head.length) System.arraycopy(buf,0,p.head,(int)p.size,Math.min(n,p.head.length-(int)p.size));
             long start=Math.max(p.size,32768),end=Math.min(p.size+n,32775);
             if(end>start)System.arraycopy(buf,(int)(start-p.size),p.volumeDescriptor,(int)(start-32768),(int)(end-start));
-            p.size+=n; md.update(buf,0,n);identity.update(buf,0,n); if(target!=null)target.write(buf,0,n);
+            if(p.size==0){
+                if(!ComicPage.type(name).isEmpty())p.capture=new Buffer(ComicPage.MAX_BYTES);
+                else if(index>=0&&p.head[0]=='P'&&!name.toLowerCase(Locale.ROOT).endsWith(".apk"))p.capture=new Buffer(32*MIB);
+                if(p.head[0]=='%'||name.toLowerCase(Locale.ROOT).endsWith(".pdf"))p.pdf=new PdfSignals();
+            }
+            p.size+=n;
+            if(p.pdf!=null){
+                if(p.size>=5&&!ComicPage.tag(p.head,0,"%PDF-"))p.pdf=null;
+                else p.pdf.accept(buf,n);
+            }
+            if(p.capture!=null){
+                if(p.size>p.capture.limit||p.size>=4&&!p.zip()&&ComicPage.type(name).isEmpty())p.capture=null;
+                else p.capture.write(buf,0,n);
+            }
+            md.update(buf,0,n);identity.update(buf,0,n); if(target!=null)target.write(buf,0,n);
             boolean code = (p.head[0]=='d' && p.head[1]=='e' && p.head[2]=='x') || p.head[0]==127;
             if(code) {
                 String window=tail+new String(buf,0,n,StandardCharsets.ISO_8859_1);
@@ -111,10 +127,16 @@ final class Inspector {
     }
     private static JSONObject scanWithinBudget(FileInputStream input,String name,String reference,int extract,OutputStream stage,FileChannel reader,FileChannel writer)throws Exception{
         FileChannel channel=input.getChannel(); channel.position(0);
-        Part root=read(input,name,-1,MAX_FILE,extract==-1?stage:null);
+        Budget budget=new Budget();
+        Part root=read(input,name,-1,MAX_FILE,extract==-1&&ComicPage.type(name).isEmpty()?stage:null);
         JSONObject result=new JSONObject().put("sha",root.hash);
         JSONArray entries=new JSONArray(); result.put("items",entries);
         String known=deny(root.hash);
+        if(!ComicPage.type(name).isEmpty()||root.pdf!=null||name.toLowerCase(Locale.ROOT).endsWith(".pdf")){
+            JSONObject row=verdict(root,reference,false,null);
+            classify(root,row,budget,extract==-1?stage:null);
+            entries.put(row);return result;
+        }
         if(known==null && Arrays.equals(Arrays.copyOf(root.head,6),new byte[]{55,122,-68,-81,39,28})){
             channel.position(0);
             try(var archive=org.apache.commons.compress.archivers.sevenz.SevenZFile.builder().setSeekableByteChannel(channel)
@@ -126,7 +148,12 @@ final class Inspector {
                         try(InputStream stream=archive.getInputStream(entry)){
                             Part part=archivePart(stream,entry.getName()==null?"파일":entry.getName(),index,remaining,
                                 index==extract?stage:null,writer);
-                            remaining-=part.size;entries.put(memberVerdict(part,reference,reader));
+                            remaining-=part.size;
+                            JSONObject row=memberVerdict(part,reference,reader);
+                            if(!BLOCK.equals(row.optString("state"))&&!TEST.equals(row.optString("state"))&&
+                                (!ComicPage.type(part.name).isEmpty()||part.pdf!=null||part.name.toLowerCase(Locale.ROOT).endsWith(".pdf")))
+                                row.put("state",HOLD).put("reason","7z 내부 이미지·PDF 상세 검사 미지원");
+                            entries.put(row);
                         }
                     }
                     index++;
@@ -140,17 +167,18 @@ final class Inspector {
             if(known==null && root.iso()){
                 inspectIso(channel,item);
             }
+            classify(root,item,budget,null);
             entries.put(item); return result;
         }
         channel.position(0);
         ZipInputStream zip=new ZipInputStream(new BufferedInputStream(input));
-        long remaining=MAX_TOTAL;
         Set<String> names=new HashSet<>(); boolean manifest=false;
         boolean apkName=name.toLowerCase(Locale.ROOT).endsWith(".apk");
         String childAlert=null, childState=HOLD; int index=0;
         String manifestDetails=null;JSONArray apkHashes=new JSONArray();
         ZipEntry e;
         int paddingEntries=0;
+        List<ZipEntry> directory=new ArrayList<>();
         while((e=zip.getNextEntry())!=null) {
             String path=e.getName();
             if(path.isEmpty()){
@@ -161,8 +189,9 @@ final class Inspector {
                 if(extra!=null)for(byte value:extra)if(value!=0)throw new IOException("지원하지 않는 APK 정렬 항목입니다.");
                 continue;
             }
-            if(index>=(apkName||manifest?4096:MAX_ENTRIES) || path.length()>240 || path.startsWith("/") || path.contains("\\") || Arrays.asList(path.split("/")).contains("..") || !names.add(path))
+            if(index>=(apkName||manifest?4096:2048) || !validPath(path,names))
                 throw new IOException("중복 경로 또는 지원 범위를 벗어난 ZIP입니다.");
+            if(!apkName&&!manifest){budget.count(path,e.isDirectory());directory.add(e);}
             if(e.isDirectory()) {
                 if(zip.read()!=-1)throw new IOException("잘못된 폴더 항목입니다.");
                 index++; continue;
@@ -173,13 +202,19 @@ final class Inspector {
                 byte[] contents=bytes.toByteArray();member=new ByteArrayInputStream(contents);
                 try{manifestDetails=ApkManifest.describe(contents);}catch(Exception ignored){manifestDetails=null;}
             }
-            Part part=archivePart(member,path,index,Math.min(remaining,MAX_FILE),extract==index?stage:null,writer);
+            Part part=archivePart(member,path,index,budget.bytes,extract==index&&ComicPage.type(path).isEmpty()?stage:null,writer);
             apkHashes.put(part.hash);
-            remaining-=part.size;
+            budget.consume(e,part);
             manifest |= path.equals("AndroidManifest.xml");
             if((manifest||apkName) && root.size>256L*MIB)throw new IOException("APK 정밀 검사 한도는 256 MiB입니다.");
             JSONObject row=memberVerdict(part,reference,reader);
-            if(!apkName&&!manifest)entries.put(row);
+            if(!apkName&&!manifest){
+                classify(part,row,budget,extract==index?stage:null);
+                entries.put(row);
+                if(part.zip()&&HOLD.equals(row.optString("state"))&&!ComicPage.unsafeName(path)&&
+                    ComicPage.type(path).isEmpty()&&!path.toLowerCase(Locale.ROOT).endsWith(".pdf"))
+                    nested(part,row,entries,budget,extract,stage,reader,writer);
+            }
             String state=row.getString("state");
             if(BLOCK.equals(state) || TEST.equals(state) && !BLOCK.equals(childState)) {
                 childAlert=row.getString("reason")+" · "+clean(path); childState=state;
@@ -188,7 +223,7 @@ final class Inspector {
             }
             index++;
         }
-        checkDirectory(channel,index);
+        checkDirectory(channel,index,manifest||apkName?null:directory);
         if(manifest || apkName) {
             String cert=null, issue=childAlert;
             try {
@@ -209,6 +244,91 @@ final class Inspector {
         return result;
     }
 
+
+    private static final class Buffer extends ByteArrayOutputStream {
+        final int limit;
+        Buffer(int limit){this.limit=limit;}
+        byte[] data(){return buf;}
+    }
+    private static final class Budget {
+        int entries,other;
+        long bytes=MAX_TOTAL,pixels=4_000_000_000L;
+        void count(String name,boolean directory)throws IOException{
+            checkBudget();
+            if(++entries>2048||(!directory&&ComicPage.type(name).isEmpty()&&++other>MAX_ENTRIES))
+                throw new IOException("ZIP 누적 항목 수 한도 초과");
+        }
+        void consume(ZipEntry entry,Part part)throws IOException{
+            bytes-=part.size;
+            long compressed=entry.getCompressedSize();
+            if(bytes<0||compressed<0||part.size>Math.max(1,compressed)*1000L)
+                throw new IOException("ZIP 누적 크기 또는 압축률 한도 초과");
+            checkBudget();
+        }
+    }
+    private static boolean validPath(String name,Set<String> names){
+        if(name.isEmpty()||name.length()>240||name.startsWith("/")||name.contains("\\")||
+                name.contains(":")||name.contains("//")||name.matches("(?s).*[\\p{Cc}\\p{Cf}].*"))return false;
+        for(String segment:name.split("/"))if(segment.equals(".")||segment.equals(".."))return false;
+        return names.add(name);
+    }
+    private static void classify(Part part,JSONObject row,Budget budget,OutputStream stage)throws Exception{
+        String state=row.getString("state");
+        if(BLOCK.equals(state)||TEST.equals(state)||!part.behavior().isEmpty()||row.has("yara"))return;
+        String type=ComicPage.type(part.name);
+        if(ComicPage.unsafeName(part.name)||ComicPage.executable(part.head)){
+            row.put("state",HOLD).put("reason","실행 파일 또는 위장 가능성 · 격리 유지");
+        }else if(part.pdf!=null||part.name.toLowerCase(Locale.ROOT).endsWith(".pdf")){
+            row.put("kind","PDF").put("state",HOLD).put("reason",part.pdf==null?"PDF 헤더 불일치":part.pdf.reason());
+        }else if(!type.isEmpty()){
+            row.put("state",HOLD).put("reason","이미지 크기 한도 초과 또는 빈 파일");
+            if(part.capture!=null&&!part.iso()&&!part.rom()&&!part.zip()){
+                budget.pixels-=ComicPage.inspect(row,type,part.capture.data(),part.capture.size(),budget.pixels,stage);
+                checkBudget();
+            }else if(part.zip()||part.rom())row.put("reason","이미지로 위장한 다른 형식");
+        }else if(!ComicPage.signature(part.head).isEmpty()){
+            row.put("state",HOLD).put("reason","이미지 확장자 불일치");
+        }
+    }
+    private static void nested(Part parent,JSONObject container,JSONArray rows,Budget budget,int extract,
+                               OutputStream stage,FileChannel reader,FileChannel writer)throws Exception{
+        container.put("reason","내부 압축 32 MiB 초과 · 미검사");
+        if(parent.capture==null)return;
+        byte[] data=parent.capture.toByteArray();parent.capture=null;
+        Set<String> names=new HashSet<>();
+        int count=0;
+        JSONArray members=new JSONArray();
+        List<ZipEntry> directory=new ArrayList<>();
+        try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(data))){
+            ZipEntry entry;
+            while((entry=zip.getNextEntry())!=null){
+                String name=entry.getName();
+                if(!validPath(name,names))throw new IOException("내부 ZIP 경로 오류");
+                budget.count(name,entry.isDirectory());count++;
+                directory.add(entry);
+                if(entry.isDirectory()){
+                    if(zip.read()!=-1)throw new IOException("내부 ZIP 폴더 오류");
+                    continue;
+                }
+                int id=10000+budget.entries;
+                Part child=archivePart(zip,name,id,budget.bytes,null,writer);
+                budget.consume(entry,child);
+                JSONObject row=memberVerdict(child,"",reader);
+                classify(child,row,budget,extract==id?stage:null);
+                if(PASS.equals(row.optString("state")))row.put("state",HOLD).put("reason","내부 압축의 이미지 외 항목은 격리 유지");
+                if(child.zip()&&HOLD.equals(row.optString("state")))row.put("reason","중첩 깊이 한도 · 내부 미검사");
+                row.put("parentSha",parent.hash).put("name",clean(parent.name)+" › "+clean(name));
+                members.put(row);
+            }
+        }
+        try(var ch=new org.apache.commons.compress.utils.SeekableInMemoryByteChannel(data)){checkDirectory(ch,count,directory);}
+        if(count==0)throw new IOException("비어 있는 내부 ZIP");
+        if(names.contains("AndroidManifest.xml")){
+            container.put("reason","내부 APK · 별도 검사 필요");return;
+        }
+        container.put("reason","내부 압축 항목 "+count+"개 확인 · 압축 원본 격리");
+        for(int i=0;i<members.length();i++)rows.put(members.getJSONObject(i));
+    }
     private static Part archivePart(InputStream input,String name,int index,long limit,OutputStream stage,FileChannel writer)throws IOException{
         BufferedInputStream buffered=new BufferedInputStream(input,65536);
         buffered.mark(34816);
@@ -360,14 +480,17 @@ final class Inspector {
             pos+=size;
         }
     }
-    private static void checkDirectory(FileChannel ch,int count) throws IOException {
+    private static void checkDirectory(SeekableByteChannel ch,int count,List<ZipEntry> directory) throws IOException {
         int len=(int)Math.min(65557,ch.size());
         ch.position(ch.size()-len);
         java.nio.ByteBuffer b=java.nio.ByteBuffer.allocate(len).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         while(b.hasRemaining() && ch.read(b)>=0) { }
         for(int i=len-22;i>=0;i--) if(b.getInt(i)==0x06054b50 && i+22+(b.getShort(i+20)&65535)==len
             && b.getInt(i+4)==0 && (b.getShort(i+8)&65535)==count && (b.getShort(i+10)&65535)==count
-            && Integer.toUnsignedLong(b.getInt(i+12))+Integer.toUnsignedLong(b.getInt(i+16))==ch.size()-len+i) return;
+            && Integer.toUnsignedLong(b.getInt(i+12))+Integer.toUnsignedLong(b.getInt(i+16))==ch.size()-len+i){
+            if(directory!=null)ZipDirectory.verify(ch,directory,Integer.toUnsignedLong(b.getInt(i+16)),ch.size()-len+i);
+            return;
+        }
         throw new IOException("손상되었거나 지원하지 않는 ZIP 구조입니다.");
     }
 

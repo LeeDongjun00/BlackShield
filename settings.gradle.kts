@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Aegis-download"
+rootProject.name = "BlackShield"
 include(":aegis")

@@ -59,9 +59,34 @@ public class InterfaceTest {
     @Test public void userCanReachLabAndReturnToInbox(){
         MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().get();
         View root=a.getWindow().getDecorView();
-        ((View)find(root,"검사 체험").getParent()).performClick();
+        assertNull(find(root,"검사 체험"));
+        control(root,"설정").performClick();
+        assertNotNull(find(root,"라이트 모드"));
+        ((View)find(root,"검사 체험").getParent().getParent()).performClick();
         assertNotNull(find(root,"혼합 ZIP 검사"));assertNotNull(find(root,"키로거"));
+        View scan=(View)find(root,"혼합 ZIP 검사").getParent();
+        var ripple=(android.graphics.drawable.RippleDrawable)scan.getBackground();
+        var colors=((android.graphics.drawable.GradientDrawable)ripple.getDrawable(0)).getColors();
+        assertTrue(colors.length>=3);
+        for(int color:colors)assertTrue(Math.abs(android.graphics.Color.red(color)-android.graphics.Color.blue(color))<=22);
+        a.onBackPressed();assertNotNull(find(root,"라이트 모드"));
         a.onBackPressed();assertNotNull(control(root,"주소 보내기"));
+    }
+    @Test public void lightModePersistsAndKeepsSettingsOpen(){
+        var controller=Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity a=controller.get();
+        a.go("settings","");
+        View root=a.getWindow().getDecorView();
+        assertFalse(a.light);
+        find(root,"라이트 모드").performClick();
+        assertTrue(a.getSharedPreferences("appearance",0).getBoolean("light",false));
+        controller.recreate();
+        a=controller.get();root=a.getWindow().getDecorView();
+        assertTrue(a.light);assertTrue(((Switch)find(root,"라이트 모드")).isChecked());
+        assertTrue(android.graphics.Color.luminance(a.BG)>0.8);
+        assertTrue(android.graphics.Color.luminance(a.FG)<0.1);
+        find(root,"라이트 모드").performClick();
+        assertFalse(a.getSharedPreferences("appearance",0).getBoolean("light",true));
     }
     @Test public void savedSiteSurvivesRecreationAndOpensTheQuarantineBrowser()throws Exception{
         var controller=Robolectric.buildActivity(MainActivity.class).setup();

@@ -82,10 +82,15 @@ final class WatchList {
             record.put("items",new JSONArray().put(top));record.remove("error");
         }
         JSONArray rows=record.optJSONArray("items");
+        JSONObject outputs=record.optJSONObject("pngExports");
         if(rows==null)return;
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
-            if(hashes.contains(row.optString("sha")))row.put("state",Inspector.BLOCK).put("reason","Échap 감시 앱 지문과 일치");
+            JSONObject history=outputs==null?null:outputs.optJSONObject(row.optString("sha"));
+            if(history!=null)for(var keys=history.keys();keys.hasNext();)
+                if(hashes.contains(keys.next()))row.put("state",Inspector.BLOCK).put("reason","저장한 PNG의 Échap 감시 지문 일치");
+            if(hashes.contains(row.optString("sha"))||row.has("parentSha")&&hashes.contains(row.optString("parentSha")))
+                row.put("state",Inspector.BLOCK).put("reason","Échap 감시 앱 지문과 일치");
             JSONArray children=row.optJSONArray("childHashes");
             if(children!=null)for(int j=0;j<children.length();j++)
                 if(hashes.contains(children.optString(j)))

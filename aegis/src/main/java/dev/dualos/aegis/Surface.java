@@ -8,8 +8,18 @@ import android.view.*;
 import android.widget.*;
 
 class Surface extends androidx.activity.ComponentActivity {
-    static final int BG=0xff101319, PANEL=0xff191e26, LINE=0xff303844, FG=0xffedf1f4, MUTED=0xffa8b2c0,
+    int BG=0xff101319, PANEL=0xff191e26, LINE=0xff303844, FG=0xffedf1f4, MUTED=0xffa8b2c0,
         ACCENT=0xffabd4e6, WELL=0xff242c37, MINT=0xff9edfc2, GREEN=0xff22342f, AMBER=0xffe6c694, RED=0xfff1aaa4;
+    boolean light;
+    @Override protected void onCreate(android.os.Bundle state){
+        light=getSharedPreferences("appearance",MODE_PRIVATE).getBoolean("light",false);
+        if(light){
+            setTheme(R.style.BlackShieldLight);
+            BG=0xfff2f5f8;PANEL=0xffffffff;LINE=0xffced6df;FG=0xff182433;MUTED=0xff526175;
+            ACCENT=0xff245979;WELL=0xffe5ebf2;MINT=0xff12634c;GREEN=0xffdaf3e8;AMBER=0xff855000;RED=0xff992e32;
+        }
+        super.onCreate(state);
+    }
     int d(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     GradientDrawable shape(int color,int edge,int radius){
         GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(d(radius));if(edge!=0)g.setStroke(d(1),edge);return g;
@@ -43,13 +53,13 @@ class Surface extends androidx.activity.ComponentActivity {
     LinearLayout panel(){LinearLayout b=box(false);b.setBackground(shape(PANEL,0,18));pad(b,18,16);return b;}
     LinearLayout deleteButton(String title,Runnable action){
         LinearLayout button=box(true);button.setGravity(Gravity.CENTER);button.setMinimumHeight(d(48));
-        button.addView(label(title,15,RED,true));touch(button,0xff302427,0,14,action);return button;
+        button.addView(label(title,15,RED,true));touch(button,light?0xffffe8e7:0xff302427,0,14,action);return button;
     }
     LinearLayout featurePanel(){
         LinearLayout card=panel();
         GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TR_BL,
-            new int[]{0xff303f4e,0xff222c37,0xff1b222b});
-        g.setCornerRadius(d(24));g.setStroke(d(1),0xff35424f);card.setBackground(g);pad(card,20,18);return card;
+            light?new int[]{0xffdbe5ef,0xfff3f7fa,0xffffffff}:new int[]{0xff303f4e,0xff222c37,0xff1b222b});
+        g.setCornerRadius(d(24));g.setStroke(d(1),light?LINE:0xff35424f);card.setBackground(g);pad(card,20,18);return card;
     }
     void divider(LinearLayout group){
         View line=new View(this);line.setBackgroundColor(LINE);
