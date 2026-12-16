@@ -16,6 +16,7 @@ final class BrowserFilter {
         "adfit.kakao.com","ad.daum.net","ad.naver.com","adcr.naver.com","adpost.naver.com");
     private final CompletableFuture<Set<String>> rules;
     private final Set<String> paused=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Set<String> strict=java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile String page="";
     final AtomicInteger blocked=new AtomicInteger();
 
@@ -50,6 +51,12 @@ final class BrowserFilter {
     String currentHost(){return page;}
     void start(String host){page=normalize(host);}
     boolean enabled(String host){return !paused.contains(normalize(host));}
+    boolean strong(String host){return enabled(host)&&strict.contains(normalize(host));}
+    void setStrong(String host,boolean value){
+        String key=normalize(host);
+        paused.remove(key);
+        if(value)strict.add(key);else strict.remove(key);
+    }
     void toggle(String host){
         String key=normalize(host);
         if(!paused.remove(key))paused.add(key);
@@ -57,6 +64,7 @@ final class BrowserFilter {
 
     void save(android.os.Bundle state){
         state.putStringArrayList("filter.paused",new ArrayList<>(paused));
+        state.putStringArrayList("filter.strict",new ArrayList<>(strict));
         state.putInt("filter.count",blocked.get());
         state.putString("filter.page",page);
     }
@@ -64,6 +72,8 @@ final class BrowserFilter {
     void restore(android.os.Bundle state){
         var sites=state.getStringArrayList("filter.paused");
         if(sites!=null)paused.addAll(sites);
+        var levels=state.getStringArrayList("filter.strict");
+        if(levels!=null)strict.addAll(levels);
         blocked.set(state.getInt("filter.count"));
         start(state.getString("filter.page",page));
     }

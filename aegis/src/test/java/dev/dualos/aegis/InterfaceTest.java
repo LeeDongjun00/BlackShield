@@ -98,6 +98,7 @@ public class InterfaceTest {
         assertEquals("roms.example",saved.list().get(0).title());
         assertFalse(saved.add(site,true));
         activity.render();
+        ((View)find(activity.getWindow().getDecorView(),"저장한 사이트").getParent()).performClick();
         control(activity.getWindow().getDecorView(),"roms.example 별칭 편집").performClick();
         var edit=org.robolectric.shadows.ShadowDialog.getLatestDialog().getWindow().getDecorView();
         ((EditText)find(edit,"")).setText("PSP 롬");
@@ -105,11 +106,8 @@ public class InterfaceTest {
         controller.recreate();
         activity=controller.get();
         View root=activity.getWindow().getDecorView();
-        View inbox=(View)find(root,"격리함").getParent();
-        View section=(View)find(root,"저장한 사이트").getParent();
-        assertSame(inbox.getParent(),section.getParent());
-        ViewGroup sections=(ViewGroup)section.getParent();
-        assertTrue(sections.indexOfChild(inbox)<sections.indexOfChild(section));
+        assertNotNull(find(root,"저장한 사이트"));
+        assertNull(find(root,"다운로드 링크"));
         assertNotNull(find(root,"PSP 롬"));
         View address=find(root,site.toString());
         assertNotNull(address);
@@ -123,6 +121,30 @@ public class InterfaceTest {
         assertEquals("roms.example",saved.list().get(0).title());
         saved.remove(site);
         assertTrue(new SavedSites(activity).list().isEmpty());
+    }
+    @Test public void dashboardRoutesAndBrowserDoesNotSaveAddress(){
+        MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().get();
+        View root=a.getWindow().getDecorView();
+        assertEquals("블랙쉴드",a.getString(R.string.app_name));
+        for(String title:new String[]{"격리함","저장한 사이트","다운로드 링크"}){
+            ((View)find(root,title).getParent()).performClick();
+            assertNotNull(find(root,title));
+            assertNull(find(root,"브라우저"));
+            a.onBackPressed();
+            assertNotNull(find(root,"브라우저"));
+        }
+        ((View)find(root,"브라우저").getParent()).performClick();
+        Dialog d=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        View panel=d.getWindow().getDecorView();
+        EditText field=(EditText)find(panel,"");
+        View open=(View)find(panel,"사이트 열기").getParent();
+        field.setText("http://example.org");open.performClick();
+        assertTrue(d.isShowing());assertNotNull(field.getError());
+        field.setText("example.org/path");open.performClick();
+        ShadowActivity shadow=Shadow.extract(a);
+        var result=shadow.getNextStartedActivityForResult();
+        assertEquals("https://example.org/path",result.intent.getStringExtra("url"));
+        assertTrue(new SavedSites(a).list().isEmpty());
     }
     @Test public void sharedUrlIsCleanedAndSavedWithoutStartingADownload(){
         var intent=new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
@@ -170,11 +192,14 @@ public class InterfaceTest {
         assertThrows(java.io.IOException.class,()->SharedLink.fromText("설명만 있습니다"));
     }
     private android.webkit.WebResourceRequest request(String url,boolean main){
+        return request(url,main,false);
+    }
+    private android.webkit.WebResourceRequest request(String url,boolean main,boolean gesture){
         return new android.webkit.WebResourceRequest(){
             public android.net.Uri getUrl(){return android.net.Uri.parse(url);}
             public boolean isForMainFrame(){return main;}
             public boolean isRedirect(){return true;}
-            public boolean hasGesture(){return false;}
+            public boolean hasGesture(){return gesture;}
             public String getMethod(){return "GET";}
             public java.util.Map<String,String> getRequestHeaders(){return java.util.Collections.emptyMap();}
         };
@@ -223,7 +248,7 @@ public class InterfaceTest {
         assertEquals(403,client.shouldInterceptRequest(web,ad).getStatusCode());
         assertTrue(client.shouldOverrideUrlLoading(web,jump));
         assertNull(client.shouldInterceptRequest(web,request("https://cdn.example.org/doubleclick.net/page.png",false)));
-        assertFalse(client.shouldOverrideUrlLoading(web,request("https://cdn.example.org/file.zip",true)));
+        assertFalse(client.shouldOverrideUrlLoading(web,request("https://cdn.example.org/file.zip",true,true)));
         client.onPageFinished(web,web.getUrl());
         ShadowWebView shadow=Shadow.extract(web);
         assertTrue(shadow.getLastEvaluatedJavascript().contains("adsbygoogle"));
@@ -232,7 +257,7 @@ public class InterfaceTest {
         Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
         ((View)find(dialog.getWindow().getDecorView(),"이 사이트에서 끄기").getParent()).performClick();
         assertNull(client.shouldInterceptRequest(web,ad));
-        assertFalse(client.shouldOverrideUrlLoading(web,jump));
+        assertFalse(client.shouldOverrideUrlLoading(web,request("https://popads.net/offer",true,true)));
         assertTrue(client.shouldOverrideUrlLoading(web,request("intent://example.org",true)));
         assertTrue(client.shouldOverrideUrlLoading(web,request("http://example.org",true)));
         client.onPageStarted(web,"https://other.example.org",null);
@@ -244,6 +269,95 @@ public class InterfaceTest {
         ((View)find(dialog.getWindow().getDecorView(),"이 사이트에서 켜기").getParent()).performClick();
         assertNotNull(client.shouldInterceptRequest(web,ad));
     }
+    @Test public void cleanPreservesQueriesSignaturesAndFragments(){
+        String address="https://news.example/a?x=1%2B2&x=3#utm_campaign=q";
+        assertEquals(address,BrowserPolicy.clean("https://news.example/a?utm_source=z&x=1%2B2&x=3&FbCLid=9#utm_campaign=q"));
+        String signed=address.replace("#","&X-Amz-Signature=123&utm_source=hi#");
+        assertEquals(signed,BrowserPolicy.clean(signed));
+        assertEquals("https://example.org/#top",BrowserPolicy.clean("https://example.org/?%75tm_id=1#top"));
+        assertEquals(java.util.Set.of("id","s"),BrowserPolicy.cookieNames("id=secret; s=a=b; bad name=oops; id=2"));
+        assertTrue(BrowserPolicy.cookieNames(null).isEmpty());
+    }
+    @Test public void siteCookiesRequireExplicitDeletionAndDoNotExposeValues(){
+        String root="https://cookie.example.org/";
+        var manager=android.webkit.CookieManager.getInstance();
+        manager.setCookie(root,"session=privatevalue; Path=/; Secure");
+        manager.setCookie("https://unrelated.example.net/","other=untouched; Path=/; Secure");
+        var a=Robolectric.buildActivity(BrowserActivity.class,new android.content.Intent().putExtra("url",root+"page")).setup().get();
+        control(a.getWindow().getDecorView(),"브라우저 도구").performClick();
+        var menu=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        ((View)find(menu.getWindow().getDecorView(),"쿠키 관리").getParent()).performClick();
+        var dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        var rootView=dialog.getWindow().getDecorView();
+        var matches=new java.util.ArrayList<View>();
+        rootView.findViewsWithText(matches,"privatevalue",View.FIND_VIEWS_WITH_TEXT);
+        assertTrue(matches.isEmpty());
+        assertTrue(manager.getCookie(root).contains("privatevalue"));
+        ((View)find(rootView,"이 호스트의 기본 쿠키 삭제").getParent()).performClick();
+        assertTrue(manager.getCookie("https://unrelated.example.net/").contains("untouched"));
+        assertFalse(String.valueOf(manager.getCookie(root)).contains("privatevalue"));
+    }
+    @Test public void webPermissionsAreDenied(){
+        String url="https://example.org/";
+        var a=Robolectric.buildActivity(BrowserActivity.class,new android.content.Intent().putExtra("url",url)).setup().get();
+        android.webkit.WebView web=a.findViewById(R.id.browser_view);
+        boolean[] denied={false};
+        web.getWebChromeClient().onPermissionRequest(new android.webkit.PermissionRequest(){
+            public android.net.Uri getOrigin(){return android.net.Uri.parse(url);}
+            public String[] getResources(){return new String[]{"notifications"};}
+            public void grant(String[] permissions){fail("web request granted");}
+            public void deny(){denied[0]=true;}
+        });
+        assertTrue(denied[0]);
+    }
+    @Test public void clicksAreBoundToOneAddressAndExpire(){
+        var p=new BrowserPolicy();
+        p.clicked("a",0);
+        assertFalse(p.consume("b",1));
+        assertFalse(p.consume("a",2));
+        p.clicked("a",3);
+        assertFalse(p.consume("a",10004));
+        assertTrue(BrowserPolicy.ask("x","y",false,false));
+        assertTrue(BrowserPolicy.ask("x","y",true,true));
+        assertFalse(BrowserPolicy.ask("x","X.",false,true));
+    }
+    @Test public void toolsLaunchGalleryAndHoldAutomaticDownload(){
+        var intent=new android.content.Intent().putExtra("url","https://example.org/game");
+        var a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
+        android.webkit.WebView web=a.findViewById(R.id.browser_view);
+        ShadowWebView browser=Shadow.extract(web);
+        var tools=control(a.getWindow().getDecorView(),"브라우저 도구");
+        tools.performClick();
+        Dialog panel=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertNotNull(find(panel.getWindow().getDecorView(),"쿠키 관리"));
+        ((View)find(panel.getWindow().getDecorView(),"이미지 모아보기").getParent()).performClick();
+        assertTrue(browser.getLastEvaluatedJavascript().contains("document.images"));
+        browser.getDownloadListener().onDownloadStart("https://cdn.example.org/book.zip","agent","","application/zip",100);
+        assertFalse(org.robolectric.shadows.ShadowDialog.getLatestDialog().isShowing());
+        tools.performClick();
+        panel=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        ((View)find(panel.getWindow().getDecorView(),"보류 파일 확인").getParent()).performClick();
+        assertNotNull(find(org.robolectric.shadows.ShadowDialog.getLatestDialog().getWindow().getDecorView(),"격리함에 받기"));
+        assertFalse(a.isFinishing());
+    }
+    @Test public void externalRedirectNeedsConfirmationAndStrongModeChecksClicks(){
+        var intent=new android.content.Intent().putExtra("url","https://example.org/game");
+        var a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
+        android.webkit.WebView web=a.findViewById(R.id.browser_view);
+        var client=web.getWebViewClient();
+        String target="https://other.example.net/file";
+        assertTrue(client.shouldOverrideUrlLoading(web,request(target,true)));
+        Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        ((View)find(dialog.getWindow().getDecorView(),"현재 페이지 유지").getParent()).performClick();
+        assertEquals("https://example.org/game",web.getUrl());
+        control(a.getWindow().getDecorView(),"광고 차단 켜짐").performClick();
+        dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        ((View)find(dialog.getWindow().getDecorView(),"강력 모드 적용").getParent()).performClick();
+        assertTrue(client.shouldOverrideUrlLoading(web,request(target,true,true)));
+        dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        ((View)find(dialog.getWindow().getDecorView(),"이번만 이동").getParent()).performClick();
+        assertEquals(target,web.getUrl());
+    }
     @Test public void browserConfirmsHttpsAttachmentBeforeReturningIt(){
         var intent=new android.content.Intent().putExtra("url","https://example.org/game");
         BrowserActivity a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
@@ -253,6 +367,7 @@ public class InterfaceTest {
         ShadowWebView browser=Shadow.extract(web);
         var listener=browser.getDownloadListener();
         String url="https://cdn.example.org/file";
+        assertFalse(web.getWebViewClient().shouldOverrideUrlLoading(web,request(url,true,true)));
         listener.onDownloadStart(url,"BrowserAgent","attachment; filename=sample.zip","application/zip",128);
         Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
         assertTrue(dialog.isShowing());assertFalse(a.isFinishing());

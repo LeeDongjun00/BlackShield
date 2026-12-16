@@ -16,7 +16,7 @@ import java.util.*;
 public final class MainActivity extends Surface implements Vault.Listener {
     private Vault vault;
     private LinearLayout frame,body;
-    private String tab="vault",selected="",filter="전체",exportId="";
+    private String tab="home",selected="",filter="전체",exportId="";
     private String linkDraft="";
     private EditText linkInput;
     private int exportIndex=-2;
@@ -25,13 +25,13 @@ public final class MainActivity extends Surface implements Vault.Listener {
     private Dialog downloadPrompt;
     private Vault.DownloadApproval shownDownload;
     private final androidx.activity.OnBackPressedCallback navigateBack=new androidx.activity.OnBackPressedCallback(false) {
-        @Override public void handleOnBackPressed(){go(tab.equals("lab")?"settings":"vault","");}
+        @Override public void handleOnBackPressed(){go(!selected.isEmpty()?"vault":tab.equals("lab")?"settings":"home","");}
     };
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);vault=Vault.get(this);getOnBackPressedDispatcher().addCallback(this,navigateBack);
         if(state!=null){
-            tab=state.getString("tab","vault");selected=state.getString("sel","");filter=state.getString("filter","전체");
+            tab=state.getString("tab","home");selected=state.getString("sel","");filter=state.getString("filter","전체");
             exportId=state.getString("export","");exportIndex=state.getInt("member",-2);follow=state.getBoolean("follow");
             linkDraft=state.getString("linkDraft","");
         }
@@ -79,7 +79,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
     }
     void render(){
         if(linkInput!=null){linkDraft=linkInput.getText().toString();linkInput=null;}
-        navigateBack.setEnabled(!selected.isEmpty()||!tab.equals("vault"));
+        navigateBack.setEnabled(!selected.isEmpty()||!tab.equals("home"));
         int oldY=scroll==null?0:scroll.getScrollY();
         frame=box(false);frame.setBackgroundColor(BG);frame.setOnApplyWindowInsetsListener((v,in)->{
             android.graphics.Insets a=in.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
@@ -92,12 +92,21 @@ public final class MainActivity extends Surface implements Vault.Listener {
             LinearLayout banner=box(true);pad(banner,14,4);banner.setBackground(shape(WELL,0,16));weight(banner,label(vault.message,15,FG,false));
             banner.addView(tool(R.drawable.ic_close,"메시지 닫기",()->{vault.message="";render();}),d(48),d(48));add(body,banner,6);
         }
-        if(!selected.isEmpty()){try{detail(vault.load(selected));}catch(Exception e){selected="";home();}}
-        else if(tab.equals("lab"))lab();else if(tab.equals("settings"))settings();else home();
-        if(tab.equals("vault")&&selected.isEmpty())addLinkComposer();
-        LinearLayout nav=box(true);nav.setBackgroundColor(PANEL);pad(nav,20,8);navButton(nav,"격리함","vault",R.drawable.ic_tray);
+        if(!selected.isEmpty()){try{detail(vault.load(selected));}catch(Exception e){selected="";tab="vault";inbox();}}
+        else switch(tab){
+            case "lab" -> lab();
+            case "settings" -> settings();
+            case "vault" -> inbox();
+            case "sites","downloads" -> {
+                SavedSites saved=new SavedSites(this);
+                savedLinks(saved,saved.list(),tab.equals("downloads"));
+            }
+            default -> home();
+        }
+        boolean inSettings=tab.equals("settings")||tab.equals("lab");
+        if(!inSettings&&selected.isEmpty())addLinkComposer();
+        LinearLayout nav=box(true);nav.setBackgroundColor(PANEL);pad(nav,20,8);navButton(nav,"홈","home",R.drawable.ic_apps);
         gap(nav,10);
-        boolean inSettings=!tab.equals("vault");
         ImageView gear=tool(R.drawable.ic_settings,"설정",()->go("settings",""));
         gear.setSelected(inSettings);gear.setColorFilter(inSettings?ACCENT:MUTED);
         if(inSettings)gear.setBackground(shape(WELL,0,24));
@@ -112,6 +121,62 @@ public final class MainActivity extends Surface implements Vault.Listener {
     }
     void go(String key,String id){tab=key;selected=id;resultPage=resultFilter=0;scroll=null;render();}
     void home(){
+        LinearLayout header=box(true);
+        crest(header,46);gap(header,12);weight(header,label(getString(R.string.app_name),26,FG,true));
+        add(body,header,0);
+        List<SavedSites.Site> links=new SavedSites(this).list();
+        long downloads=links.stream().filter(SavedSites.Site::download).count();
+        LinearLayout first=box(true),second=box(true);
+        homeCard(first,"격리함",vault.records().size()+"개",R.drawable.ic_tray,ACCENT,()->go("vault",""));
+        homeCard(first,"저장한 사이트",(links.size()-downloads)+"개",R.drawable.ic_bookmark,MINT,()->go("sites",""));
+        homeCard(second,"다운로드 링크",downloads+"개",R.drawable.ic_down,AMBER,()->go("downloads",""));
+        homeCard(second,"브라우저","주소 열기",R.drawable.ic_globe,light?0xff6745aa:0xffc9b8ff,this::browserAddress);
+        add(body,first,22);add(body,second,12);
+        add(body,button("기존 파일 검사",R.drawable.ic_file,false,this::pick),18);
+        transfers();
+    }
+    void homeCard(LinearLayout row,String title,String detail,int icon,int tint,Runnable action){
+        LinearLayout card=box(false);pad(card,14,15);card.setMinimumHeight(d(132));
+        LinearLayout top=box(true);
+        ImageView badge=icon(icon,tint);
+        badge.setBackground(shape((tint&0xffffff)|0x20000000,0,14));pad(badge,10,10);
+        top.addView(badge,d(42),d(42));
+        top.addView(new android.widget.Space(this),new LinearLayout.LayoutParams(0,1,1));
+        top.addView(icon(R.drawable.ic_chevron,MUTED),d(17),d(17));
+        add(card,top,0);
+        add(card,label(title,16,FG,true),14);
+        add(card,label(detail,14,tint,false),5);
+        touch(card,PANEL,LINE,20,action);
+        LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
+        if(row.getChildCount()>0)layout.setMarginStart(d(12));
+        row.addView(card,layout);
+    }
+    void browserAddress(){
+        String draft=linkInput==null?linkDraft:linkInput.getText().toString();
+        sheet("브라우저","",(b,dialog)->{
+            EditText field=linkField("사이트 주소 입력",draft,InputType.TYPE_TEXT_VARIATION_URI);
+            field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+            Runnable open=()->{
+                String value=field.getText().toString().trim();
+                if(!value.contains(":")&&!value.isEmpty())value="https://"+value;
+                try{
+                    String url=SharedLink.fromText(value).toString();
+                    dialog.dismiss();openBrowser(url);
+                }catch(IOException e){field.setError(e.getMessage());}
+            };
+            field.setOnEditorActionListener((v,action,event)->{
+                if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
+                open.run();return true;
+            });
+            add(b,field,10);add(b,button("사이트 열기",R.drawable.ic_globe,true,open),14);
+        });
+    }
+    void transfers(){
+        if(vault.activeConnection!=null)add(body,button("수신 중단",0,false,vault::pauseDownload),8);
+        if(!vault.phase.isEmpty())return;
+        for(JSONObject pending:vault.pendingTransfers())resumeTransfer(pending);
+    }
+    void inbox(){
         List<JSONObject> records=vault.records();
         LinearLayout hero=featurePanel(),row=box(true),count=box(false),number=box(true);
         add(count,label(getString(R.string.stored_count),15,MUTED,true),0);
@@ -121,16 +186,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
         crest(row,82);add(hero,row,0);
         add(hero,button("기존 파일 검사",R.drawable.ic_file,false,this::pick),18);
         add(body,hero,4);
-        if(vault.activeConnection!=null)add(body,button("수신 중단",0,false,vault::pauseDownload),8);
-        if(vault.phase.isEmpty())for(JSONObject pending:vault.pendingTransfers()){
-            String url=pending.optString("request");
-            add(body,button("다시 받기 · "+pending.optString("name"),R.drawable.ic_down,false,()->sheet("중단된 다운로드",
-                pending.optString("name"),(b,d)->{
-                    add(b,button("다시 받기",R.drawable.ic_down,true,()->{d.dismiss();download(url,pending.optString("page",null),pending.optString("agent",null),pending.optBoolean("game"),pending.optString("name"));}),8);
-                    if(pending.has("page"))add(b,button("페이지에서 새 링크 받기",R.drawable.ic_link,false,()->{d.dismiss();openBrowser(pending.optString("page"));}),8);
-                    add(b,deleteButton("임시 파일 삭제",()->{new PartialDownload(vault.root,url).discard();d.dismiss();render();}),8);
-                })),8);
-        }
+        transfers();
         LinearLayout h=box(true);weight(h,label("격리함",21,FG,true));
         if(!filter.equals("전체"))h.addView(pill(filter,ACCENT));
         h.addView(tool(R.drawable.ic_filter,"필터 · "+filter,this::filters),d(48),d(48));
@@ -144,17 +200,23 @@ public final class MainActivity extends Surface implements Vault.Listener {
         else{LinearLayout empty=box(false);empty.setGravity(Gravity.CENTER);pad(empty,16,30);
             empty.addView(icon(R.drawable.ic_tray,MUTED),d(26),d(26));TextView text=label(records.isEmpty()?"아직 받은 파일이 없습니다":filter+" 항목이 없습니다",15,MUTED,false);
             text.setGravity(Gravity.CENTER);add(empty,text,12);add(body,empty,8);}
-        SavedSites saved=new SavedSites(this);
-        List<SavedSites.Site> links=saved.list();
-        savedLinks(saved,links,false);
-        savedLinks(saved,links,true);
+    }
+    void resumeTransfer(JSONObject pending){
+        String url=pending.optString("request");
+        add(body,button("다시 받기 · "+pending.optString("name"),R.drawable.ic_down,false,()->sheet("중단된 다운로드",
+            pending.optString("name"),(b,d)->{
+                add(b,button("다시 받기",R.drawable.ic_down,true,()->{d.dismiss();download(url,pending.optString("page",null),pending.optString("agent",null),pending.optBoolean("game"),pending.optString("name"));}),8);
+                if(pending.has("page"))add(b,button("페이지에서 새 링크 받기",R.drawable.ic_link,false,()->{d.dismiss();openBrowser(pending.optString("page"));}),8);
+                add(b,deleteButton("임시 파일 삭제",()->{new PartialDownload(vault.root,url).discard();d.dismiss();render();}),8);
+            })),8);
     }
     void savedLinks(SavedSites saved,List<SavedSites.Site> links,boolean downloads){
         List<SavedSites.Site> sites=links.stream().filter(site->site.download()==downloads)
             .collect(java.util.stream.Collectors.toList());
         LinearLayout heading=box(true);
         weight(heading,label(downloads?"다운로드 링크":"저장한 사이트",21,FG,true));
-        add(body,heading,36);
+        add(body,heading,4);
+        if(downloads)transfers();
         if(sites.isEmpty()){
             add(body,label(downloads?"저장한 다운로드 링크가 없습니다.":"저장한 사이트가 없습니다.",15,MUTED,false),10);
             return;
@@ -242,7 +304,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
             field.setError("이미 저장한 주소입니다.");
             return;
         }
-        field.setText("");render();
+        field.setText("");go(download?"downloads":"sites","");
         Toast.makeText(this,download?"다운로드 링크에 저장했습니다.":"사이트에 저장했습니다.",Toast.LENGTH_SHORT).show();
     }
     void confirmSavedDownload(SavedSites.Site site){
