@@ -39,9 +39,38 @@ final class BrowserPolicy {
         return names;
     }
 
+    private String direct;
+    private long deadline;
+    private int redirects;
+    void entered(String url,long now){
+        direct=url;deadline=now+12000;redirects=0;clicked=null;
+    }
+    void endEntry(){direct=null;}
+    boolean fromAddress(String url,boolean redirect,long now){
+        if(direct==null||now>deadline||redirects>=6){endEntry();return false;}
+        if(direct.equals(url)){redirects++;return true;}
+        Uri source=Uri.parse(direct),target=Uri.parse(url);
+        String a=BrowserFilter.normalize(source.getHost()),b=BrowserFilter.normalize(target.getHost());
+        if(redirect&&"https".equalsIgnoreCase(target.getScheme())&&
+            (source.getPort()<0?443:source.getPort())==(target.getPort()<0?443:target.getPort())&&
+            (a.equals(b)||a.equals("www."+b)||b.equals("www."+a))){
+            redirects++;return true;
+        }
+        endEntry();return false;
+    }
     private String clicked;
+    static Set<String> paths(String path){
+        Set<String> result=new LinkedHashSet<>();
+        result.add("/");
+        if(path==null||!path.startsWith("/")||path.length()>1024||path.contains(";")||path.contains("\r")||path.contains("\n"))return result;
+        result.add(path);
+        for(int i=path.lastIndexOf('/');i>0&&result.size()<16;i=path.lastIndexOf('/',i-1)){
+            result.add(path.substring(0,i));result.add(path.substring(0,i+1));
+        }
+        return result;
+    }
     private long until;
-    void clicked(String url,long now){clicked=url;until=now+10000;}
+    void clicked(String url,long now){clicked=url;until=now+3000;}
     boolean consume(String url,long now){
         boolean valid=clicked!=null && clicked.equals(url) && now<=until;
         clicked=null;

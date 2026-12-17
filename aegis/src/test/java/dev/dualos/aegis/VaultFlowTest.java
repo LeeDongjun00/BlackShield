@@ -18,6 +18,24 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk=35)
 public class VaultFlowTest {
+    @Test public void summaryIndexMigratesPagesAndRefreshes()throws Exception{
+        String id="";
+        for(int i=0;i<65;i++){
+            id=java.util.UUID.randomUUID().toString();
+            vault.save(new JSONObject().put("id",id).put("name","Book"+i).put("bytes",100-i).put("time",i));
+        }
+        assertEquals(65,vault.count());
+        var page=vault.index.page("book","전체",false,0);
+        assertEquals(65,page.total());assertEquals(30,page.rows().size());
+        assertEquals("Book64",page.rows().get(0).name());
+        assertEquals(5,vault.index.page("","미완료",false,60).rows().size());
+        assertEquals("Book0",vault.index.page("","전체",true,0).rows().get(0).name());
+        vault.save(new JSONObject().put("id",id).put("name","수정됨"));
+        assertEquals(1,vault.index.page("수정","전체",false,0).total());
+        vault.remove(id);assertEquals(64,vault.count());
+        assertEquals(0,vault.index.page("수정","전체",false,0).total());
+        assertEquals(64,new VaultIndex(vault).page("","전체",false,0).total());
+    }
     Vault vault;
     ExecutorService worker;
     @Before public void setup(){
@@ -89,6 +107,16 @@ public class VaultFlowTest {
         assertEquals("cdn.example.org",record.getString("source"));
         assertEquals(4,record.getJSONArray("items").length());
         assertEquals(Inspector.TEST,record.getJSONArray("items").getJSONObject(1).getString("state"));
+    }
+    @Test public void streamingHashCoversShortFinalBlock()throws Exception{
+        byte[] payload=new byte[8*Inspector.MIB+37];
+        new java.util.Random(81).nextBytes(payload);
+        run(()->vault.download("https://example.org/book.bin",null,null,
+            url->new Reply(url,200,"application/octet-stream",null,payload),r->true));
+        var rec=vault.load(vault.lastId);
+        assertEquals(Inspector.hex(Inspector.digest().digest(payload)),rec.getString("sha"));
+        assertEquals(payload.length,rec.getLong("bytes"));
+        assertFalse(rec.has("error"));
     }
     @Test public void htmlResponseDoesNotCreateDownloadRecord()throws Exception{
         String page="https://example.org/game";

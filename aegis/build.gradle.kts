@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins { id("com.android.application") }
 
 android {
@@ -17,12 +19,14 @@ android {
                 if (cached.isDirectory) arguments += "-DFETCHCONTENT_SOURCE_DIR_$name=${cached.absolutePath.replace('\\','/')}"
             }
         }
-        applicationId = "dev.dualos.aegis"
+        applicationId = if (providers.gradleProperty("deviceLab").isPresent) "dev.dualos.aegis.lab" else "dev.dualos.aegis"
         minSdk = 30
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.8.1"
+        versionCode = 20
+        versionName = "1.3.1"
     }
+    sourceSets["test"].java.srcDir("src/checks/java")
+    sourceSets["androidTest"].java.srcDir("src/checks/java")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -36,6 +40,11 @@ android {
     }
 }
 dependencies {
+    val webkit = rootProject.file(".tools/webkit-1.14.0.aar")
+    if (gradle.startParameter.isOffline && webkit.exists()) {
+        check(MessageDigest.getInstance("SHA-256").digest(webkit.readBytes()).joinToString("") { "%02x".format(it) } == "265604786ea1c9679e3f860f7f13072375c141f46db9092ed8ef5ecd599a516d")
+        implementation(files(webkit))
+    } else implementation("androidx.webkit:webkit:1.14.0")
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("org.tukaani:xz:1.12")
     implementation("androidx.activity:activity:1.13.0")

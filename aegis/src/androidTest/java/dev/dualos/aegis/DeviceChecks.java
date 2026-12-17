@@ -23,8 +23,48 @@ public final class DeviceChecks extends Instrumentation {
         Bundle result=new Bundle();boolean connected=false;
         try{
             Context app=getTargetContext();
+            if("privacy".equals(corpus)&&app.getPackageName().endsWith(".lab")){
+                new BrowserChecks(this,result).privacy();
+                return;
+            }
+            if("network".equals(corpus)&&app.getPackageName().endsWith(".lab")){
+                new BrowserChecks(this,result).network();
+                return;
+            }
+            if("browser".equals(corpus)){
+                if(!app.getPackageName().endsWith(".lab"))throw new IOException("검증 전용 패키지가 필요합니다.");
+                new BrowserChecks(this,result).verify();
+                return;
+            }
             connected=app.bindService(new Intent(app,ScanService.class),connection,Context.BIND_AUTO_CREATE);
             if(!connected||!bound.await(10,TimeUnit.SECONDS))throw new IOException("scanner unavailable");
+            if("load".equals(corpus)){
+                if(!app.getPackageName().endsWith(".lab"))throw new IOException("실기기 검증 전용 패키지가 필요합니다.");
+                BrowserActivity browser=(BrowserActivity)startActivitySync(new Intent(app,BrowserActivity.class)
+                    .putExtra("url","https://127.0.0.1:0/").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                try{
+                    waitForIdleSync();
+                    runOnMainSync(()->{
+                        android.view.View web=browser.findViewById(dev.dualos.aegis.R.id.browser_view);
+                        android.graphics.Rect rect=new android.graphics.Rect();
+                        result.putBoolean("viewport",web!=null&&web.getGlobalVisibleRect(rect)&&rect.height()>=browser.d(120));
+                        result.putString("bounds",rect.toString());
+                    });
+                    if(!result.getBoolean("viewport"))throw new IOException("브라우저 본문 영역 크기 확인 실패");
+                }finally{runOnMainSync(browser::closeAll);}
+                for(int count:new int[]{100,500,1000}){
+                    File archive=File.createTempFile("load-",".cbz",app.getCacheDir());
+                    try{
+                        PageLoad.write(archive,count);
+                        long start=SystemClock.elapsedRealtime();
+                        var rows=scan(archive).getJSONArray("items");
+                        PageLoad.check(rows,count);
+                        result.putLong("scan_"+count+"_ms",SystemClock.elapsedRealtime()-start);
+                    }finally{archive.delete();}
+                }
+                result.putString("verified","load");
+                return;
+            }
             if(corpus!=null){
                 if(!corpus.matches("[0-9a-f]{32}"))throw new IOException("평가 경로 오류");
                 File folder=new File(getTargetContext().getCacheDir(),"evaluation/"+corpus);

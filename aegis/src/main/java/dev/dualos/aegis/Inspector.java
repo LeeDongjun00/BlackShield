@@ -16,6 +16,7 @@ final class Inspector {
     static final long MAX_FILE = 2048L * MIB, MAX_TOTAL = MAX_FILE;
     static final String PASS = "pass", HOLD = "hold", BLOCK = "block", TEST = "test";
     private static final ThreadLocal<Long> DEADLINE=ThreadLocal.withInitial(()->Long.MAX_VALUE);
+    private static final ThreadLocal<byte[]> READ_BUFFER=ThreadLocal.withInitial(()->new byte[65536]);
     private static void checkBudget()throws IOException{
         if(Thread.currentThread().isInterrupted()||System.nanoTime()>DEADLINE.get())
             throw new IOException("검사 시간 한도 초과 · 격리 유지");
@@ -79,7 +80,7 @@ final class Inspector {
     }
 
     private static Part read(InputStream in, String name, int index, long limit, OutputStream target) throws IOException {
-        Part p = new Part(name,index); MessageDigest md=digest(); byte[] buf=new byte[65536];
+        Part p = new Part(name,index); MessageDigest md=digest(); byte[] buf=READ_BUFFER.get();
         MessageDigest identity;
         try{identity=MessageDigest.getInstance("SHA-1");}catch(NoSuchAlgorithmException e){throw new AssertionError(e);}
         int n; String tail="";
@@ -247,7 +248,11 @@ final class Inspector {
 
     private static final class Buffer extends ByteArrayOutputStream {
         final int limit;
-        Buffer(int limit){this.limit=limit;}
+        Buffer(int limit){super(16384);this.limit=limit;}
+        @Override public synchronized void write(byte[] data,int offset,int size){
+            if(count+size>buf.length&&buf.length>limit/2)buf=Arrays.copyOf(buf,limit);
+            super.write(data,offset,size);
+        }
         byte[] data(){return buf;}
     }
     private static final class Budget {

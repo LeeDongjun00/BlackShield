@@ -14,7 +14,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 final class Vault {
-    interface Listener {void changed();}
+    interface Listener {void changed();default void transferChanged(String text){}}
     interface Task {String run() throws Exception;}
     private static Vault instance;
     static synchronized Vault get(Context c){
@@ -24,6 +24,17 @@ final class Vault {
     }
     final Context context;
     final File root;
+    final java.util.concurrent.atomic.AtomicLong revision=new java.util.concurrent.atomic.AtomicLong();
+    final VaultIndex index;
+    private volatile int noteCount=-1;
+    File[] notes(){
+        File[] files=root.listFiles((dir,n)->n.endsWith(".json")&&n.length()==41);
+        return files==null?new File[0]:files;
+    }
+    synchronized int count(){if(noteCount<0)noteCount=notes().length;return noteCount;}
+    private synchronized void changedRecord(String id){
+        noteCount=-1;index.changed(id);revision.incrementAndGet();
+    }
     final WatchList watch;
     final Handler main=new Handler(Looper.getMainLooper());
     final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -50,9 +61,19 @@ final class Vault {
             accepted=value;answer.countDown();
         }
     }
-    Listener listener;
+    volatile Listener listener;
+    volatile String transferText="";
+    private final Runnable updateTransfer=()->{
+        Listener target=listener;
+        if(target!=null&&!transferText.isEmpty())target.transferChanged(transferText);
+    };
+    void transfer(String text){
+        transferText=text;
+        if(listener!=null&&!main.hasCallbacks(updateTransfer))main.post(updateTransfer);
+    }
     Vault(Context c){
         context=c;watch=new WatchList(c);root=new File(c.getNoBackupFilesDir(),"vault");root.mkdirs();
+        index=new VaultIndex(this);
         File[] files=root.listFiles();
         if(files!=null)for(File f:files)if(f.getName().endsWith(".tmp") ||
             (f.getName().endsWith(".blob") && !new File(root,f.getName().replace(".blob",".json")).exists()))f.delete();
@@ -60,13 +81,13 @@ final class Vault {
     File data(String id){return new File(root,UUID.fromString(id)+".blob");}
     private File note(String id){return new File(root,UUID.fromString(id)+".json");}
     void notifyUi(){main.post(()->{if(listener!=null)listener.changed();});}
-    void progress(String s){phase=s;notifyUi();}
+    void progress(String s){transferText="";phase=s;notifyUi();}
     synchronized boolean start(String label,Task task){
         if(!phase.isEmpty())return false;
         message="";progress(label);
         worker.execute(()->{String msg;
             try{msg=task.run();}catch(Exception e){msg=e.getMessage()==null?"작업을 마치지 못했습니다.":Inspector.clean(e.getMessage());}
-            synchronized(this){message=msg;phase="";}notifyUi();
+            synchronized(this){message=msg;phase="";transferText="";}notifyUi();
         });return true;
     }
     JSONObject load(String id)throws Exception{return new JSONObject(new String(Files.readAllBytes(note(id).toPath()),StandardCharsets.UTF_8));}
@@ -82,6 +103,7 @@ final class Vault {
                 out.write(rec.toString().getBytes(StandardCharsets.UTF_8));out.getFD().sync();
             }
             Files.move(tmp.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            changedRecord(rec.getString("id"));
         }finally{tmp.delete();}
     }
     static URL address(String raw)throws IOException {
@@ -173,23 +195,37 @@ final class Vault {
                     throw new IOException("다운로드를 취소했습니다.");
                 progress("격리 다운로드 중");
                 if(offset==0)partial.begin(url,filename,length,conn.getHeaderField("ETag"),page,agent,game);
+                var received=Inspector.digest();
+                if(offset>0){
+                    try(var prefix=new FileInputStream(partial.data)){
+                        byte[] chunk=new byte[65536];long read=0;
+                        for(int n;(n=prefix.read(chunk))!=-1;){
+                            if(stopDownload)throw new IOException("다운로드 중단 · 재시도 가능");
+                            received.update(chunk,0,n);read+=n;
+                        }
+                        if(read!=offset)throw new IOException("이어받기 파일 크기가 변경되었습니다.");
+                    }
+                }
                 try(InputStream in=conn.getInputStream();FileOutputStream out=new FileOutputStream(partial.data,true)){
                     byte[] bytes=new byte[65536];int n;long written=offset,last=0;
+                    TransferMeter meter=new TransferMeter(SystemClock.elapsedRealtime(),offset,length);
                     while((n=in.read(bytes))!=-1){
                         if(stopDownload)throw new IOException("다운로드 중단 · 재시도 가능");
                         written+=n;
                         if(written>Inspector.MAX_FILE||(length>=0&&written>length))throw new IOException("수신 크기 초과");
                         if(written-last>=Inspector.MIB){
                             if(root.getUsableSpace()<16L*Inspector.MIB)throw new IOException("저장 공간 부족");
-                            progress("격리 다운로드 중 · "+MainActivity.bytes(written));last=written;
+                            last=written;
                         }
                         out.write(bytes,0,n);
+                        received.update(bytes,0,n);
+                        String reading=meter.sample(SystemClock.elapsedRealtime(),written);
+                        if(reading!=null)transfer(reading);
                     }
                     out.getFD().sync();
                     if(written==0||length>=0&&written!=length)throw new IOException("전송 중단 · 재시도 가능");
                 }
-                String id=UUID.randomUUID().toString(),hash;
-                try(InputStream in=new FileInputStream(partial.data)){hash=Inspector.copy(in,null,Inspector.MAX_FILE);}
+                String id=UUID.randomUUID().toString(),hash=Inspector.hex(received.digest());
                 JSONObject rec=new JSONObject().put("id",id).put("name",filename).put("source",url.getHost()).put("sha",hash)
                     .put("game",game).put("time",System.currentTimeMillis()).put("bytes",partial.data.length()).put("error","검사 대기");
                 if(!partial.data.renameTo(data(id)))throw new IOException("격리 저장 실패");
@@ -254,7 +290,8 @@ final class Vault {
     }
     String updateRules(InputStream input)throws Exception{
         int count=watch.install(input),flagged=0,exported=0;
-        for(JSONObject previous:records()){
+        for(File file:notes()){
+            JSONObject previous=load(file.getName().replace(".json",""));
             String id=previous.getString("id");rescan(id,previous.optString("ref"));JSONObject rec=load(id);
             JSONArray a=rec.optJSONArray("items");if(a!=null)for(int i=0;i<a.length();i++)
                 if(a.getJSONObject(i).optString("reason").contains("Échap")){
@@ -330,6 +367,8 @@ final class Vault {
         throw new IOException("파일 항목이 없습니다.");
     }
     void remove(String id)throws Exception{
-        File f=data(id);if(f.exists()&&!f.delete())throw new IOException("격리 사본 삭제 실패");note(id).delete();
+        File f=data(id);if(f.exists()&&!f.delete())throw new IOException("격리 사본 삭제 실패");
+        if(note(id).exists()&&!note(id).delete())throw new IOException("기록 삭제 실패");
+        changedRecord(id);
     }
 }

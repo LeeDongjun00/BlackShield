@@ -11,6 +11,17 @@ class Surface extends androidx.activity.ComponentActivity {
     int BG=0xff101319, PANEL=0xff191e26, LINE=0xff303844, FG=0xffedf1f4, MUTED=0xffa8b2c0,
         ACCENT=0xffabd4e6, WELL=0xff242c37, MINT=0xff9edfc2, GREEN=0xff22342f, AMBER=0xffe6c694, RED=0xfff1aaa4;
     boolean light;
+    final AppGuard guard=new AppGuard(this);
+    void protect(){
+        boolean secure=guard.enabled()||BrowserPrivacy.enabled(this)||getSharedPreferences("browser",0).getBoolean("secure",false);
+        guard.protectSheets(secure);
+        int flag=WindowManager.LayoutParams.FLAG_SECURE;
+        if(secure)getWindow().addFlags(flag);else getWindow().clearFlags(flag);
+        if(android.os.Build.VERSION.SDK_INT>=33)setRecentsScreenshotEnabled(!secure);
+    }
+    void onUnlocked(){}
+    @Override protected void onStart(){super.onStart();guard.start();}
+    @Override protected void onStop(){guard.stop();super.onStop();}
     @Override protected void onCreate(android.os.Bundle state){
         light=getSharedPreferences("appearance",MODE_PRIVATE).getBoolean("light",false);
         if(light){
@@ -18,7 +29,7 @@ class Surface extends androidx.activity.ComponentActivity {
             BG=0xfff2f5f8;PANEL=0xffffffff;LINE=0xffced6df;FG=0xff182433;MUTED=0xff526175;
             ACCENT=0xff245979;WELL=0xffe5ebf2;MINT=0xff12634c;GREEN=0xffdaf3e8;AMBER=0xff855000;RED=0xff992e32;
         }
-        super.onCreate(state);
+        super.onCreate(state);protect();
     }
     int d(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     GradientDrawable shape(int color,int edge,int radius){
@@ -81,7 +92,8 @@ class Surface extends androidx.activity.ComponentActivity {
         if(!detail.isEmpty()){TextView text=label(detail,15,MUTED,false);text.setLineSpacing(d(4),1f);text.setTextIsSelectable(true);add(body,text,12);}
         content.accept(body,dialog);ScrollView scroll=new ScrollView(this);scroll.addView(body);dialog.setContentView(scroll);
         Window w=dialog.getWindow();w.setBackgroundDrawableResource(android.R.color.transparent);w.setGravity(Gravity.CENTER);w.setDimAmount(0.68f);
-        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);dialog.show();
+        if((getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0)w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);dialog.show();guard.watch(dialog);
         w.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-d(32),d(460)),-2);return dialog;
     }
 }

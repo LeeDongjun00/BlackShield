@@ -20,6 +20,18 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk=35)
 public class ComicTest {
+    @Test public void fullResolutionLoad()throws Exception{
+        for(int count:new int[]{100,500,1000}){
+            File file=dir.newFile();
+            PageLoad.write(file,count);
+            long start=System.nanoTime();
+            try(var in=new FileInputStream(file)){
+                var rows=Inspector.scan(in,"pages.cbz","",-2,null).getJSONArray("items");
+                PageLoad.check(rows,count);
+            }
+            System.out.println("LOAD pages="+count+" bytes="+file.length()+" ms="+((System.nanoTime()-start)/1000000));
+        }
+    }
     @Rule public org.junit.rules.TemporaryFolder dir=new org.junit.rules.TemporaryFolder();
     static byte[] picture(String format)throws Exception{
         ByteArrayOutputStream out=new ByteArrayOutputStream();
@@ -42,6 +54,19 @@ public class ComicTest {
         try(FileInputStream in=new FileInputStream(file)){return Inspector.scan(in,name,"",member,out).getJSONArray("items");}
     }
     JSONObject first(byte[] data,String name)throws Exception{return scan(data,name,-2,null).getJSONObject(0);}
+    @Test public void largePageArchiveAndSelectedExport()throws Exception{
+        var bitmap=Bitmap.createBitmap(1200,1600,Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(0xff405060);
+        var image=new ByteArrayOutputStream();
+        assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG,88,image));bitmap.recycle();
+        byte[] jpg=image.toByteArray();Object[] entries=new Object[32];
+        for(int i=0;i<16;i++){entries[2*i]=i+".jpg";entries[2*i+1]=jpg;}
+        var out=new ByteArrayOutputStream();
+        var rows=scan(zip(entries),"pages.cbz",15,out);
+        assertEquals(16,rows.length());
+        for(int n=0;n<16;n++)assertEquals(ComicPage.IMAGE,rows.getJSONObject(n).getString("state"));
+        assertEquals(Inspector.hex(Inspector.digest().digest(out.toByteArray())),rows.getJSONObject(15).getString("pngSha"));
+    }
     @Test public void singleAndMixed()throws Exception{
         byte[] png=picture("png"),jpg=picture("jpg");
         assertEquals(ComicPage.IMAGE,first(png,"1.PNG").getString("state"));

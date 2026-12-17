@@ -15,12 +15,18 @@ final class BrowserFilter {
         "popcash.net","propellerads.com","adsterra.com","exoclick.com","trafficjunky.net",
         "adfit.kakao.com","ad.daum.net","ad.naver.com","adcr.naver.com","adpost.naver.com");
     private final CompletableFuture<Set<String>> rules;
-    private final Set<String> paused=java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private final Set<String> strict=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    static final class Session {
+        final Set<String> paused=java.util.concurrent.ConcurrentHashMap.newKeySet();
+        final Set<String> strict=java.util.concurrent.ConcurrentHashMap.newKeySet();
+        final AtomicInteger blocked=new AtomicInteger();
+    }
+    private final Set<String> paused,strict;
     private volatile String page="";
-    final AtomicInteger blocked=new AtomicInteger();
+    final AtomicInteger blocked;
 
-    BrowserFilter(AssetManager assets){
+    BrowserFilter(AssetManager assets){this(assets,new Session());}
+    BrowserFilter(AssetManager assets,Session session){
+        paused=session.paused;strict=session.strict;blocked=session.blocked;
         synchronized(BrowserFilter.class){
             if(shared==null)shared=CompletableFuture.supplyAsync(()->load(assets));
             rules=shared;
@@ -90,7 +96,7 @@ final class BrowserFilter {
         String target=normalize(host);
         String current=page;
         if(target.isEmpty() || target.equals(current) || paused.contains(current))return false;
-        if(list.contains(target))return true;
+        if(list.contains(target)||AdUpdates.contains(target))return true;
         for(String suffix=target;;){
             if(networks.contains(suffix))return true;
             int dot=suffix.indexOf('.');

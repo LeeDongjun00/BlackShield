@@ -20,8 +20,15 @@ public final class MainActivity extends Surface implements Vault.Listener {
     private String linkDraft="";
     private EditText linkInput;
     private int exportIndex=-2;
+    private int inboxOffset;
+    private String search="";
+    private boolean largest;
     private boolean follow;
     private ScrollView scroll;
+    private TextView transferLabel;
+    @Override public void transferChanged(String text){
+        if(transferLabel!=null)transferLabel.setText(text);
+    }
     private Dialog downloadPrompt;
     private Vault.DownloadApproval shownDownload;
     private final androidx.activity.OnBackPressedCallback navigateBack=new androidx.activity.OnBackPressedCallback(false) {
@@ -29,11 +36,12 @@ public final class MainActivity extends Surface implements Vault.Listener {
     };
 
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);vault=Vault.get(this);getOnBackPressedDispatcher().addCallback(this,navigateBack);
+        super.onCreate(state);BrowserPrivacy.sweep();vault=Vault.get(this);getOnBackPressedDispatcher().addCallback(this,navigateBack);
         if(state!=null){
             tab=state.getString("tab","home");selected=state.getString("sel","");filter=state.getString("filter","전체");
             exportId=state.getString("export","");exportIndex=state.getInt("member",-2);follow=state.getBoolean("follow");
             linkDraft=state.getString("linkDraft","");
+            search=state.getString("search","");largest=state.getBoolean("largest");inboxOffset=state.getInt("offset");
         }
         if(state==null){
             Intent i=getIntent();String raw=Intent.ACTION_SEND.equals(i.getAction())?i.getStringExtra(Intent.EXTRA_TEXT):
@@ -44,12 +52,23 @@ public final class MainActivity extends Surface implements Vault.Listener {
         }
         render();
     }
-    @Override protected void onResume(){super.onResume();vault.listener=this;changed();}
+    @Override protected void onResume(){
+        super.onResume();vault.listener=this;
+        BrowserActivity browser=BrowserActivity.active(this);
+        if(browser!=null&&browser.returning()){
+            Intent result=browser.takeDownload();
+            tab="home";selected="";scroll=null;
+            if(result!=null)download(result.getStringExtra("url"),result.getStringExtra("page"),result.getStringExtra("agent"),
+                result.getBooleanExtra("game",false),result.getStringExtra("expectedName"));
+        }
+        if(follow&&vault.phase.isEmpty()&&vault.lastId.isEmpty())render();else changed();
+    }
     @Override protected void onPause(){if(vault.listener==this)vault.listener=null;super.onPause();}
     @Override protected void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);b.putString("tab",tab);b.putString("sel",selected);b.putString("filter",filter);
         b.putString("export",exportId);b.putInt("member",exportIndex);b.putBoolean("follow",follow);
-        b.putString("linkDraft",linkInput==null?linkDraft:linkInput.getText().toString());
+        if(!BrowserPrivacy.enabled(this))b.putString("linkDraft",linkInput==null?linkDraft:linkInput.getText().toString());
+        b.putString("search",search);b.putBoolean("largest",largest);b.putInt("offset",inboxOffset);
     }
     @Override public void changed(){
         if(isFinishing()||isDestroyed())return;
@@ -86,7 +105,10 @@ public final class MainActivity extends Surface implements Vault.Listener {
             v.setPadding(a.left,a.top,a.right,a.bottom);return in;});
         setContentView(frame);scroll=new ScrollView(this);scroll.setFillViewport(true);
         body=box(false);pad(body,20,20);scroll.setVerticalScrollBarEnabled(false);scroll.addView(body);frame.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        if(!vault.phase.isEmpty()){LinearLayout busy=panel();add(busy,label(vault.phase,16,MINT,true),0);
+        transferLabel=null;
+        if(!vault.phase.isEmpty()){LinearLayout busy=panel();
+            transferLabel=label(vault.transferText.isEmpty()?vault.phase:vault.transferText,16,MINT,true);
+            add(busy,transferLabel,0);
             ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setIndeterminate(true);add(busy,p,8);add(body,busy,0);}
         if(!vault.message.isEmpty()){
             LinearLayout banner=box(true);pad(banner,14,4);banner.setBackground(shape(WELL,0,16));weight(banner,label(vault.message,15,FG,false));
@@ -127,10 +149,12 @@ public final class MainActivity extends Surface implements Vault.Listener {
         List<SavedSites.Site> links=new SavedSites(this).list();
         long downloads=links.stream().filter(SavedSites.Site::download).count();
         LinearLayout first=box(true),second=box(true);
-        homeCard(first,"격리함",vault.records().size()+"개",R.drawable.ic_tray,ACCENT,()->go("vault",""));
+        homeCard(first,"격리함",vault.count()+"개",R.drawable.ic_tray,ACCENT,()->go("vault",""));
         homeCard(first,"저장한 사이트",(links.size()-downloads)+"개",R.drawable.ic_bookmark,MINT,()->go("sites",""));
         homeCard(second,"다운로드 링크",downloads+"개",R.drawable.ic_down,AMBER,()->go("downloads",""));
-        homeCard(second,"브라우저","주소 열기",R.drawable.ic_globe,light?0xff6745aa:0xffc9b8ff,this::browserAddress);
+        homeCard(second,"브라우저","주소 열기",R.drawable.ic_globe,light?0xff6745aa:0xffc9b8ff,()->{
+            if(BrowserActivity.active(this)==null)browserAddress();else openBrowser(null);
+        });
         add(body,first,22);add(body,second,12);
         add(body,button("기존 파일 검사",R.drawable.ic_file,false,this::pick),18);
         transfers();
@@ -145,7 +169,22 @@ public final class MainActivity extends Surface implements Vault.Listener {
         top.addView(icon(R.drawable.ic_chevron,MUTED),d(17),d(17));
         add(card,top,0);
         add(card,label(title,16,FG,true),14);
-        add(card,label(detail,14,tint,false),5);
+        BrowserActivity browser=BrowserActivity.active(this);
+        if(icon==R.drawable.ic_globe&&browser!=null){
+            LinearLayout actions=box(true);
+            TextView address=label(detail,14,tint,false);address.setMinimumHeight(d(44));
+            touch(address,android.graphics.Color.TRANSPARENT,0,8,this::browserAddress);
+            weight(actions,address);
+            actions.addView(tool(R.drawable.ic_power,"브라우저 전체 종료",()->{
+                browser.closeAll();render();
+            }),d(44),d(44));
+            add(card,actions,0);
+            card.setContentDescription("브라우저 이어보기 · 탭 "+browser.tabCount()+"개");
+        }else{
+            TextView subtitle=label(detail,14,tint,false);
+            if(browser!=null&&icon==R.drawable.ic_down)subtitle.setMinimumHeight(d(44));
+            add(card,subtitle,browser!=null&&icon==R.drawable.ic_down?0:5);
+        }
         touch(card,PANEL,LINE,20,action);
         LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
         if(row.getChildCount()>0)layout.setMarginStart(d(12));
@@ -153,9 +192,9 @@ public final class MainActivity extends Surface implements Vault.Listener {
     }
     void browserAddress(){
         String draft=linkInput==null?linkDraft:linkInput.getText().toString();
-        sheet("브라우저","",(b,dialog)->{
+        sheet(BrowserPrivacy.enabled(this)?"비공개 브라우저":"브라우저","",(b,dialog)->{
             EditText field=linkField("사이트 주소 입력",draft,InputType.TYPE_TEXT_VARIATION_URI);
-            field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+            field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO|android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             Runnable open=()->{
                 String value=field.getText().toString().trim();
                 if(!value.contains(":")&&!value.isEmpty())value="https://"+value;
@@ -177,11 +216,11 @@ public final class MainActivity extends Surface implements Vault.Listener {
         for(JSONObject pending:vault.pendingTransfers())resumeTransfer(pending);
     }
     void inbox(){
-        List<JSONObject> records=vault.records();
+        int countFiles=vault.count();
         LinearLayout hero=featurePanel(),row=box(true),count=box(false),number=box(true);
         add(count,label(getString(R.string.stored_count),15,MUTED,true),0);
         number.setBaselineAligned(true);number.setGravity(Gravity.BOTTOM);
-        number.addView(label(Integer.toString(records.size()),44,FG,true));gap(number,5);
+        number.addView(label(Integer.toString(countFiles),44,FG,true));gap(number,5);
         number.addView(label(getString(R.string.count_unit),18,MUTED,false));add(count,number,6);weight(row,count);
         crest(row,82);add(hero,row,0);
         add(hero,button("기존 파일 검사",R.drawable.ic_file,false,this::pick),18);
@@ -191,15 +230,41 @@ public final class MainActivity extends Surface implements Vault.Listener {
         if(!filter.equals("전체"))h.addView(pill(filter,ACCENT));
         h.addView(tool(R.drawable.ic_filter,"필터 · "+filter,this::filters),d(48),d(48));
         h.addView(new View(this),d(6),1);h.addView(tool(R.drawable.ic_info,"격리함 안내",this::vaultInfo),d(48),d(48));add(body,h,24);
-        LinearLayout group=box(false);group.setBackground(shape(PANEL,0,18));group.setClipToOutline(true);
-        int shown=0;
-        for(JSONObject r:records){String status=status(r);if(!filter.equals("전체")&&!filter.equals(status))continue;
-            LinearLayout card=panel();resultRow(card,r.optString("name"),bytes(r.optLong("bytes")),status);
-            touch(card,PANEL,0,0,()->go("vault",r.optString("id")));if(shown>0)divider(group);add(group,card,0);shown++;}
-        if(shown>0)add(body,group,8);
-        else{LinearLayout empty=box(false);empty.setGravity(Gravity.CENTER);pad(empty,16,30);
-            empty.addView(icon(R.drawable.ic_tray,MUTED),d(26),d(26));TextView text=label(records.isEmpty()?"아직 받은 파일이 없습니다":filter+" 항목이 없습니다",15,MUTED,false);
-            text.setGravity(Gravity.CENTER);add(empty,text,12);add(body,empty,8);}
+        LinearLayout options=box(true);
+        EditText input=linkField("파일명 검색",search,InputType.TYPE_TEXT_VARIATION_NORMAL);
+        weight(options,input);gap(options,6);
+        Runnable submit=()->{search=input.getText().toString().trim();inboxOffset=0;go("vault","");};
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        input.setOnEditorActionListener((v,action,event)->{if(action!=3)return false;submit.run();return true;});
+        options.addView(button("검색",0,false,submit));gap(options,6);
+        options.addView(button(largest?"큰 순":"최신순",0,false,()->{largest=!largest;submit.run();}));
+        add(body,options,8);
+        if(countFiles==0){add(body,label("아직 받은 파일이 없습니다",15,MUTED,false),18);return;}
+        LinearLayout target=body;
+        TextView loading=label("목록 불러오는 중",14,MUTED,false);add(body,loading,14);
+        String query=search,state=filter;boolean sort=largest;int offset=inboxOffset;
+        java.util.concurrent.CompletableFuture.supplyAsync(()->{
+            try{return vault.index.page(query,state,sort,offset);}
+            catch(Exception e){throw new java.util.concurrent.CompletionException(e);}
+        }).whenComplete((page,error)->runOnUiThread(()->{
+            if(body!=target||isDestroyed()||isFinishing())return;
+            if(error!=null){loading.setText("목록을 불러오지 못했습니다.");return;}
+            inboxOffset=page.offset();
+            loading.setText(page.total()==0?"일치하는 항목이 없습니다":page.total()+"개 중 "+(inboxOffset+1)+"–"+(inboxOffset+page.rows().size()));
+            LinearLayout group=box(false);group.setBackground(shape(PANEL,0,18));group.setClipToOutline(true);
+            for(var r:page.rows()){
+                LinearLayout card=panel();resultRow(card,r.name(),bytes(r.size()),r.status());
+                touch(card,PANEL,0,0,()->go("vault",r.id()));
+                if(group.getChildCount()>0)divider(group);add(group,card,0);
+            }
+            add(body,group,8);
+            if(page.total()>VaultIndex.LIMIT){
+                LinearLayout pager=box(true);
+                if(inboxOffset>0)weight(pager,button("이전",0,false,()->{inboxOffset-=VaultIndex.LIMIT;go("vault","");}));
+                if(inboxOffset+VaultIndex.LIMIT<page.total())weight(pager,button("다음",0,false,()->{inboxOffset+=VaultIndex.LIMIT;go("vault","");}));
+                add(body,pager,12);
+            }
+        }));
     }
     void resumeTransfer(JSONObject pending){
         String url=pending.optString("request");
@@ -263,6 +328,10 @@ public final class MainActivity extends Surface implements Vault.Listener {
     }
     EditText linkField(String hint,String initial,int variation){
         EditText field=new EditText(this);
+        if(variation==InputType.TYPE_TEXT_VARIATION_URI){
+            field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            field.setSaveEnabled(false);
+        }
         field.setSingleLine(true);field.setInputType(InputType.TYPE_CLASS_TEXT|variation);
         field.setTextColor(FG);field.setHintTextColor(MUTED);field.setBackground(shape(BG,LINE,12));
         field.setMinHeight(d(50));pad(field,12,8);field.setHint(hint);field.setText(initial);
@@ -273,15 +342,19 @@ public final class MainActivity extends Surface implements Vault.Listener {
         row.setGravity(Gravity.CENTER_VERTICAL);row.setBackgroundColor(PANEL);pad(row,20,6);
         EditText field=linkField("URL 붙여넣기",linkDraft,InputType.TYPE_TEXT_VARIATION_URI);
         linkInput=field;
-        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND|android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         field.setOnEditorActionListener((view,action,event)->{
             if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_SEND)return false;
             submitLink(field);return true;
         });
-        weight(row,field);gap(row,8);
+        boolean compact=tab.equals("home");
+        if(compact)row.addView(new Space(this),new LinearLayout.LayoutParams(0,1,1));
+        row.addView(field,new LinearLayout.LayoutParams(0,-2,8));gap(row,8);
         ImageView send=icon(R.drawable.ic_send,BG);pad(send,14,14);send.setContentDescription("주소 보내기");
-        touch(send,ACCENT,0,24,()->submitLink(field));
+        send.setColorFilter(light?0xff304052:0xffeff3f8);
+        touch(send,light?0xffdbe1e8:0xff424c59,light?0xffaebac7:0xff748191,18,()->submitLink(field));
         row.addView(send,d(48),d(48));
+        if(compact)row.addView(new Space(this),new LinearLayout.LayoutParams(0,1,1));
         add(frame,row,0);
     }
     void submitLink(EditText field){
@@ -315,7 +388,15 @@ public final class MainActivity extends Surface implements Vault.Listener {
             }),16));
     }
     void openBrowser(String link){
-        startActivityForResult(new Intent(this,BrowserActivity.class).putExtra("url",link),13);
+        Intent intent=new Intent(this,BrowserActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        if(link!=null){
+            if(BrowserPrivacy.enabled(this)){
+                BrowserPrivacy.put(intent,link);
+                linkDraft="";
+                if(linkInput!=null)linkInput.setText("");
+            }else intent.putExtra("url",link);
+        }
+        startActivity(intent);
     }
     void resultRow(LinearLayout card,String title,String metadata,String status){
         TextView name=label(title,17,FG,true);name.setMaxLines(3);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -326,7 +407,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
         LinearLayout row=box(true);LinearLayout text=box(false);TextView name=label(title,17,FG,true);name.setMaxLines(3);add(text,name,0);
         add(text,label(sub,14,color,false),4);weight(row,text);row.addView(icon(R.drawable.ic_chevron,MUTED),d(22),d(22));add(card,row,0);
     }
-    String status(JSONObject r){
+    static String status(JSONObject r){
         JSONArray a=r.optJSONArray("items");if(a==null||r.has("error"))return "미완료";
         String summary="반출 가능";
         for(int i=0;i<a.length();i++){String v=a.optJSONObject(i).optString("state");
@@ -340,7 +421,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
     static String bytes(long n){return n>=1048576?String.format(Locale.ROOT,"%.1f MiB",n/1048576.0):n>=1024?String.format(Locale.ROOT,"%.1f KiB",n/1024.0):n+" B";}
     void filters(){sheet("표시할 항목","",(b,d)->{for(String s:new String[]{"전체","반출 가능","PNG 저장","보류","차단","시험 탐지","미완료"})
         {boolean active=s.equals(filter);LinearLayout option=box(true);option.setMinimumHeight(d(48));pad(option,14,6);weight(option,label(s,16,active?ACCENT:FG,active));
-        if(active)option.addView(label("✓",18,ACCENT,true));touch(option,active?WELL:PANEL,0,12,()->{filter=s;d.dismiss();render();});option.setSelected(active);add(b,option,3);}});}
+        if(active)option.addView(label("✓",18,ACCENT,true));touch(option,active?WELL:PANEL,0,12,()->{filter=s;inboxOffset=0;d.dismiss();render();});option.setSelected(active);add(b,option,3);}});}
     private int resultPage,resultFilter;
     static final int PAGE_SIZE=30;
     void page(int number){resultPage=Math.max(0,number);scroll=null;render();}
@@ -458,6 +539,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
             recreate();
         });
         pad(appearance,18,6);add(appearance,mode,0);add(body,appearance,8);
+        BrowserPrivacy.settings(this,body);
         add(body,label("검사",14,MUTED,true),22);
         LinearLayout demo=box(true);pad(demo,18,16);
         demo.addView(icon(R.drawable.ic_lab,ACCENT),d(22),d(22));gap(demo,14);
@@ -529,10 +611,6 @@ public final class MainActivity extends Surface implements Vault.Listener {
     }
     @Override protected void onActivityResult(int req,int code,Intent result){
         super.onActivityResult(req,code,result);if(code!=RESULT_OK||result==null)return;
-        if(req==13){
-            download(result.getStringExtra("url"),result.getStringExtra("page"),result.getStringExtra("agent"),result.getBooleanExtra("game",false),result.getStringExtra("expectedName"));
-            return;
-        }
         if(result.getData()==null)return;Uri uri=result.getData();
         if(!"content".equals(uri.getScheme())){info("파일 접근 오류","문서 제공자의 파일을 선택하세요.");return;}
         if(req==14){
