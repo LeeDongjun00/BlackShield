@@ -218,7 +218,9 @@ public final class BrowserActivity extends Surface {
             String url=web.getUrl();
             return allowed(url)?url:lastAddress;
         }
+        private String requestedOrigin;
         private void enter(String url){
+            requestedOrigin=privacy.hidden()?null:url;
             clearNotice();
             lastAddress=url;failedGet=null;failed=false;
             policy.entered(url,android.os.SystemClock.elapsedRealtime());
@@ -454,7 +456,12 @@ public final class BrowserActivity extends Surface {
                 @Override public void onPageFinished(WebView v,String location){
                     if(location==null || !location.equals(v.getUrl()))return;
                     if(!failed)policy.endEntry();
-                    if(!failed&&allowed(location))translation.loaded(location);
+                    if(!failed&&allowed(location)){
+                        translation.loaded(location);
+                        if(requestedOrigin!=null&&BrowserShortcuts.sameSite(requestedOrigin,location))
+                            new BrowserShortcuts(BrowserActivity.this).visit(location);
+                    }
+                    requestedOrigin=null;
                     if(scroll>0){int y=scroll;scroll=0;v.post(()->v.scrollTo(0,y));}
                     v.evaluateJavascript(DENY_NOTIFICATIONS,null);
                     String domain=android.net.Uri.parse(location).getHost();
@@ -481,7 +488,7 @@ public final class BrowserActivity extends Surface {
                     if(!r.isForMainFrame()||isFinishing()||isDestroyed()||!tabs.contains(Tab.this))return;
                     String url=r.getUrl().toString();
                     if(!allowed(url))return;
-                    failed=true;policy.endEntry();policy.cancelClick();
+                    failed=true;requestedOrigin=null;policy.endEntry();policy.cancelClick();
                     failedGet="GET".equalsIgnoreCase(r.getMethod())?url:null;
                     if(failedGet==null){Toast.makeText(BrowserActivity.this,R.string.browser_error,Toast.LENGTH_LONG).show();return;}
                     String why=switch(e.getErrorCode()){

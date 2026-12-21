@@ -275,6 +275,7 @@ final class BrowserChecks {
             waitFor("home-again",()->home.hasWindowFocus()&&lookup("브라우저 전체 종료")!=null);
             receipt();
             press("브라우저");
+            press("열린 탭 이어보기 · 6개");
             waitFor("resume",()->browser.hasWindowFocus()&&browser.tabCount()==6);
             report.putBoolean("resume",true);
             BrowserActivity old=browser;

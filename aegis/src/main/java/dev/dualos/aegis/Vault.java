@@ -62,6 +62,7 @@ final class Vault {
         }
     }
     volatile Listener listener;
+    volatile BookTransfer readyBook;
     volatile int pngTotal,pngDone;
     volatile String transferText="";
     private final Runnable updateTransfer=()->{

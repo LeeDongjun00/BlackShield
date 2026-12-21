@@ -138,6 +138,22 @@ final class PngBatch {
             return bitmap;
         }finally{stage.delete();}
     }
+    BookTransfer book(Progress progress)throws Exception{
+        if(pages.isEmpty()||pages.size()>2048)throw new IOException("보낼 이미지가 없습니다.");
+        File stage=File.createTempFile("book-",".tmp",vault.root);
+        try{
+            JSONArray fresh=prepare(pages,stage,progress);
+            List<JSONObject> checked=new ArrayList<>();
+            for(JSONObject row:pages)checked.add(Vault.find(fresh,row.getInt("index")));
+            String title=folder.substring("Pictures/BlackShield/".length(),folder.length()-1);
+            BookTransfer book=BookTransfer.pack(vault.context,stage,checked,title,progress);
+            try{
+                for(int i=0;i<pages.size();i++)Vault.receipt(rec,pages.get(i),checked.get(i).getString("pngSha"));
+                vault.save(rec);
+                return book;
+            }catch(Exception failure){book.file.delete();throw failure;}
+        }finally{stage.delete();}
+    }
     String save(int[] indices,Progress progress)throws Exception{
         Set<Integer> wanted=new HashSet<>();
         for(int i:indices)wanted.add(i);

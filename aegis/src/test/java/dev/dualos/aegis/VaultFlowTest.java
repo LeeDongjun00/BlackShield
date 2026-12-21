@@ -110,6 +110,25 @@ public class VaultFlowTest {
         assertEquals("002.png",sink.values.get(3L).getAsString("_display_name"));
         assertArrayEquals(data,java.nio.file.Files.readAllBytes(vault.data(id).toPath()));
     }
+    @Test public void bookTransferContainsOnlyOrderedPngAndStableDigest()throws Exception{
+        byte[] data=ComicTest.zip("one.jpg",ComicTest.picture("jpg"),"reject.jpg","MZbad".getBytes(),"two.png",ComicTest.picture("png"));
+        run(()->vault.receive(new ByteArrayInputStream(data),"pages.zip","local",data.length));
+        String id=vault.lastId;
+        String first="";
+        for(int attempt=0;attempt<2;attempt++){
+            BookTransfer book=run(()->new PngBatch(vault,id).book((p,n,t)->true));
+            assertEquals(2,book.count);assertEquals("pages",book.title);
+            try(var input=new FileInputStream(book.file)){assertEquals(book.hash,Inspector.copy(input,null,Inspector.MAX_FILE));}
+            try(var zip=new java.util.zip.ZipFile(book.file)){
+                assertEquals(2,zip.size());
+                for(String name:new String[]{"001.png","002.png"}){
+                    try(var in=zip.getInputStream(zip.getEntry(name))){assertEquals("png",ComicPage.signature(in.readAllBytes()));}
+                }
+            }finally{book.file.delete();}
+            if(attempt==0)first=book.hash;else assertEquals(first,book.hash);
+        }
+        assertArrayEquals(data,java.nio.file.Files.readAllBytes(vault.data(id).toPath()));
+    }
     @Test public void foregroundSaveRunsWithoutAnActivityAndCanRetry()throws Exception{
         Album sink=album();
         byte[] jpeg=ComicTest.picture("jpg");

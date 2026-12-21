@@ -16,8 +16,10 @@ final class SavedSites {
         String title(){return alias.isEmpty()?address.getHost():alias;}
     }
     private final SharedPreferences preferences;
+    private final Context app;
 
     SavedSites(Context context){
+        app=context.getApplicationContext();
         preferences=context.getSharedPreferences("saved_sites",Context.MODE_PRIVATE);
     }
 
@@ -58,6 +60,9 @@ final class SavedSites {
 
     void remove(URL address){
         List<Site> sites=list();
+        BrowserShortcuts shortcuts=new BrowserShortcuts(app);
+        shortcuts.reset(address.toString());
+        shortcuts.forget(address);
         sites.removeIf(saved->saved.address().toString().equals(address.toString()));
         write(sites);
     }

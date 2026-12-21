@@ -22,8 +22,8 @@ android {
         applicationId = if (providers.gradleProperty("deviceLab").isPresent) "dev.dualos.aegis.lab" else "dev.dualos.aegis"
         minSdk = 30
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.4.1"
+        versionCode = 24
+        versionName = "1.4.3"
     }
     sourceSets["test"].java.srcDir("src/checks/java")
     sourceSets["androidTest"].java.srcDir("src/checks/java")

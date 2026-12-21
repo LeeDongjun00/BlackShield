@@ -11,6 +11,9 @@ public final class PngService extends Service {
     private NotificationManager manager;
     private Vault vault;
     private boolean running;
+    static void book(Context context,String id){
+        context.startForegroundService(new Intent(context,PngService.class).putExtra("record",id).putExtra("book",true));
+    }
     static void start(Context context,String id,int[] indices){
         context.startForegroundService(new Intent(context,PngService.class).putExtra("record",id).putExtra("pages",indices));
     }
@@ -35,14 +38,20 @@ public final class PngService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(running)return START_NOT_STICKY;
         int[] pages=intent==null?null:intent.getIntArrayExtra("pages");
-        if(pages==null||pages.length==0){stopSelf();return START_NOT_STICKY;}
+        boolean book=intent!=null&&intent.getBooleanExtra("book",false);
+        if(!book&&(pages==null||pages.length==0)){stopSelf();return START_NOT_STICKY;}
         manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"PNG 저장",NotificationManager.IMPORTANCE_LOW));
         vault=Vault.get(this);
-        startForeground(20,notification("이미지 확인 중",0,pages.length));
+        startForeground(20,notification("이미지 확인 중",0,book?0:pages.length));
         running=true;
         if(!vault.start("이미지 확인 중",()->{
-            try{return new PngBatch(vault,intent.getStringExtra("record")).save(pages,this::progress);}
+            try{
+                PngBatch batch=new PngBatch(vault,intent.getStringExtra("record"));
+                if(!book)return batch.save(pages,this::progress);
+                vault.readyBook=batch.book(this::progress);
+                return "만화카페 링크로 보낼 준비가 됐어요.";
+            }
             finally{vault.pngTotal=0;vault.pngDone=0;stopSelf();}
         })){
             android.widget.Toast.makeText(this,"진행 중인 작업이 끝나면 다시 시도하세요.",android.widget.Toast.LENGTH_SHORT).show();

@@ -37,8 +37,11 @@ public class InterfaceTest {
         browser.openTab("https://two.example/",null);
         browser.onBackPressed();main.onResume();
         var root=main.getWindow().getDecorView();
-        ((View)find(root,"브라우저").getParent()).performClick();
         ShadowActivity shadow=Shadow.extract(main);
+        assertEquals(MainActivity.class.getName(),shadow.getNextStartedActivity().getComponent().getClassName());
+        ((View)find(root,"브라우저").getParent()).performClick();
+        assertNull(shadow.getNextStartedActivity());
+        ((View)find(root,"열린 탭 이어보기 · 2개").getParent()).performClick();
         var resume=shadow.getNextStartedActivity();
         assertNotNull(resume);assertNull(resume.getStringExtra("url"));
         control(root,"브라우저 전체 종료").performClick();
@@ -199,6 +202,50 @@ public class InterfaceTest {
         saved.remove(site);
         assertTrue(new SavedSites(activity).list().isEmpty());
     }
+    @Test public void browserStartKeepsPinnedSitesSeparateFromDownloadsAndHistory()throws Exception{
+        MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().get();
+        var saved=new SavedSites(a);
+        var site=Vault.address("https://site.example/path");
+        saved.add(site);saved.rename(site,"도서관");saved.add(Vault.address("https://download.example/a.zip"),true);
+        BrowserShortcuts sites=new BrowserShortcuts(a);
+        sites.visit("https://site.example/path");sites.visit("https://site.example/other");
+        sites.visit("https://reader.example/book?secret=123");
+        assertTrue(sites.frequent(saved.list()).isEmpty());
+        sites.visit("https://reader.example/different");
+        assertEquals("https://reader.example/",sites.frequent(saved.list()).get(0).address().toString());
+        assertEquals(1,sites.frequent(saved.list()).size());
+        a.go("browser","");
+        View root=a.getWindow().getDecorView();
+        assertNull(find(root,"download.example"));
+        assertNotNull(find(root,"reader.example"));
+        control(root,"도서관 열기").performLongClick();
+        Dialog edit=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertNotNull(find(edit.getWindow().getDecorView(),"아이콘 이미지 선택"));edit.dismiss();
+        control(root,"도서관 열기").performClick();
+        ShadowActivity shadow=Shadow.extract(a);
+        assertEquals(site.toString(),shadow.getNextStartedActivity().getStringExtra("url"));
+        a.getSharedPreferences("browser",0).edit().putBoolean("private",true).apply();
+        sites.visit("https://secret.example/");sites.visit("https://secret.example/");
+        assertTrue(sites.frequent(saved.list()).isEmpty());
+        a.getSharedPreferences("browser",0).edit().putBoolean("private",false).apply();
+        assertEquals(1,sites.frequent(saved.list()).size());
+        sites.enabled(false);sites.enabled(true);
+        assertTrue(sites.frequent(saved.list()).isEmpty());
+        a.onBackPressed();assertNotNull(find(root,"브라우저"));
+    }
+    @Test public void iconIsCroppedStoredAndRemovedWithShortcut()throws Exception{
+        var app=org.robolectric.RuntimeEnvironment.getApplication();
+        var input=android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(ComicTest.picture("png")));
+        var site=Vault.address("https://sample.example/");
+        var saved=new SavedSites(app);saved.add(site);
+        var icons=new BrowserShortcuts(app);
+        assertThrows(java.io.IOException.class,()->icons.setIcon(site.toString(),android.net.Uri.parse("file:///untrusted")));
+        icons.setIcon(site.toString(),input);
+        assertEquals(160,icons.icon(site.toString()).getWidth());
+        assertEquals(160,icons.icon(site.toString()).getHeight());
+        saved.remove(site);
+        assertNull(icons.icon(site.toString()));
+    }
     @Test public void dashboardRoutesAndBrowserDoesNotSaveAddress(){
         MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().get();
         View root=a.getWindow().getDecorView();
@@ -211,12 +258,11 @@ public class InterfaceTest {
             assertNotNull(find(root,"브라우저"));
         }
         ((View)find(root,"브라우저").getParent()).performClick();
-        Dialog d=org.robolectric.shadows.ShadowDialog.getLatestDialog();
-        View panel=d.getWindow().getDecorView();
-        EditText field=(EditText)find(panel,"");
-        View open=(View)find(panel,"사이트 열기").getParent();
+        assertNotNull(find(root,"바로가기"));
+        EditText field=(EditText)control(root,"브라우저 URL");
+        View open=control(root,"사이트 열기");
         field.setText("http://example.org");open.performClick();
-        assertTrue(d.isShowing());assertNotNull(field.getError());
+        assertNotNull(field.getError());
         field.setText("example.org/path");open.performClick();
         ShadowActivity shadow=Shadow.extract(a);
         var result=shadow.getNextStartedActivityForResult();
