@@ -18,6 +18,7 @@ public final class BrowserActivity extends Surface {
     }
     private static java.lang.ref.WeakReference<BrowserActivity> running=new java.lang.ref.WeakReference<>(null);
     private final java.util.ArrayList<Tab> tabs=new java.util.ArrayList<>();
+    private final java.util.Map<String,String> autoTranslate=new java.util.HashMap<>();
     private Tab current;
     BrowserPrivacy privacy;
     private boolean foreground;
@@ -142,10 +143,10 @@ public final class BrowserActivity extends Surface {
         Tab tab=new Tab(url,state);tabs.add(tab);activate(tab);
     }
     private void activate(Tab tab){
-        if(current!=null&&current!=tab){video.focus(current.web,false);content.removeAllViews();}
+        if(current!=null&&current!=tab){current.policy.cancelClick();video.focus(current.web,false);content.removeAllViews();}
         current=tab;
         if(tab.frame.getParent()==null)content.addView(tab.frame,-1,-1);
-        video.focus(tab.web,foreground);
+        video.focus(tab.web,foreground);tab.translation.resume();
         count.setText(String.valueOf(tabs.size()));
     }
     private void close(Tab tab){
@@ -170,8 +171,8 @@ public final class BrowserActivity extends Surface {
         });
     }
     @Override protected void onResume(){super.onResume();if(!guard.blocked())onUnlocked();}
-    @Override void onUnlocked(){foreground=true;if(current!=null)video.focus(current.web,true);}
-    @Override protected void onPause(){foreground=false;if(current!=null)video.focus(current.web,false);super.onPause();}
+    @Override void onUnlocked(){foreground=true;if(current!=null){video.focus(current.web,true);current.translation.resume();}}
+    @Override protected void onPause(){foreground=false;if(current!=null){current.policy.cancelClick();video.focus(current.web,false);}super.onPause();}
     @Override protected void onSaveInstanceState(Bundle state){
         super.onSaveInstanceState(state);
         if(privacy==null||privacy.hidden())return;
@@ -206,6 +207,7 @@ public final class BrowserActivity extends Surface {
         private Dialog prompt;
         private BrowserFilter filter;
         private ImageView shield,tools;
+        private final BrowserTranslation translation;
         private final BrowserPolicy policy=new BrowserPolicy();
         private final java.util.ArrayDeque<Pending> pending=new java.util.ArrayDeque<>();
         private LinearLayout notice;
@@ -227,7 +229,7 @@ public final class BrowserActivity extends Surface {
             if(failed)return;
             if(!allowed(web.getUrl())){enter(lastAddress);return;}
             clearNotice();
-            web.reload();
+            policy.cancelClick();web.reload();
         }
         private void clearNotice(){
             if(notice!=null){frame.removeView(notice);notice=null;}
@@ -267,7 +269,7 @@ public final class BrowserActivity extends Surface {
         private void openTools(){
             String address=web.getUrl();
             if(failed||!allowed(address))address=null;
-            new BrowserTools(BrowserActivity.this,web,filter,address,this::downloads,this::showFilter).show(!pending.isEmpty());
+            new BrowserTools(BrowserActivity.this,web,filter,address,this::downloads,this::showFilter,translation).show(!pending.isEmpty());
         }
         private record Pending(String source,String url,String agent,String disposition,String mime,long length){}
         private void downloads(){
@@ -298,23 +300,29 @@ public final class BrowserActivity extends Surface {
         }
         private boolean navigate(WebView v,WebResourceRequest request){
             String raw=request.getUrl().toString();
-            if(!allowed(raw))return true;
+            if(!allowed(raw)){if(request.isForMainFrame())policy.cancelClick();return true;}
             if(!request.isForMainFrame())return false;
             if(current!=this||!foreground||returning)return true;
             boolean clean=getSharedPreferences("browser",0).getBoolean("clean",false);
-            String target=clean&&request.hasGesture()&&"GET".equals(request.getMethod())?BrowserPolicy.clean(raw):raw;
+            boolean gesture=request.hasGesture()&&!request.isRedirect();
+            boolean get="GET".equalsIgnoreCase(request.getMethod());
+            String target=clean&&gesture&&get?BrowserPolicy.clean(raw):raw;
             String destination=request.getUrl().getHost();
             if(filter.blockNavigation(destination)){
+                policy.cancelClick();
                 filter.blocked.incrementAndGet();
                 return true;
             }
             String source=v.getUrl();
             String current=filter.currentHost();
-            if(request.hasGesture())policy.endEntry();
-            boolean entered=!request.hasGesture()&&"GET".equalsIgnoreCase(request.getMethod())
-                &&policy.fromAddress(target,request.isRedirect(),android.os.SystemClock.elapsedRealtime());
-            if(!entered&&BrowserPolicy.ask(current,destination,request.hasGesture(),filter.strong(current))){
-                if(!"GET".equalsIgnoreCase(request.getMethod()))return true;
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(gesture)policy.endEntry();
+            boolean following=!gesture&&get&&request.isRedirect()&&policy.followRedirect(target,now);
+            if(!following)policy.cancelClick();
+            boolean entered=!gesture&&get&&policy.fromAddress(target,request.isRedirect(),now);
+            if(!entered&&BrowserPolicy.ask(current,destination,gesture||following,filter.strong(current))){
+                policy.cancelClick();
+                if(!get)return true;
                 if(notice!=null)return true;
                 showNotice("외부 이동 차단 · "+destination,"이번만 이동",()->{
                     if(!java.util.Objects.equals(source,v.getUrl()))return;
@@ -323,7 +331,7 @@ public final class BrowserActivity extends Surface {
                 });
                 return true;
             }
-            if(request.hasGesture())policy.clicked(target,android.os.SystemClock.elapsedRealtime());
+            if(gesture&&get)policy.clicked(target,now);
             if(!target.equals(raw)){v.loadUrl(target);return true;}
             return false;
         }
@@ -355,7 +363,7 @@ public final class BrowserActivity extends Surface {
                     if(!address.equals(web.getUrl()))return;
                     filter.toggle(domain);
                     updateShield(domain);
-                    web.reload();
+                    policy.cancelClick();web.reload();
                 }),16);
                 add(body,label("기본은 자동 외부 이동을 확인합니다. 강력은 직접 누른 외부 링크도 확인하고 추가 광고 영역을 숨깁니다.",14,MUTED,false),16);
                 String key=BrowserFilter.normalize(domain);
@@ -364,7 +372,7 @@ public final class BrowserActivity extends Surface {
                     dialog.dismiss();
                     if(!address.equals(web.getUrl()))return;
                     if(!compatible.remove(key))compatible.add(key);
-                    for(Tab tab:tabs)if(key.equals(tab.filter.currentHost()))tab.web.reload();
+                    for(Tab tab:tabs)if(key.equals(tab.filter.currentHost())){tab.policy.cancelClick();tab.web.reload();}
                 }),10);
                 boolean strong=filter.strong(domain);
                 add(body,button(strong?"기본 모드 적용":"강력 모드 적용",R.drawable.ic_filter,false,()->{
@@ -372,7 +380,7 @@ public final class BrowserActivity extends Surface {
                     if(!address.equals(web.getUrl()))return;
                     filter.setStrong(domain,!strong);
                     updateShield(domain);
-                    web.reload();
+                    policy.cancelClick();web.reload();
                 }),10);
                 var prefs=getSharedPreferences("browser",0);
                 Switch auto=new Switch(BrowserActivity.this);
@@ -407,6 +415,7 @@ public final class BrowserActivity extends Surface {
             ProgressBar progress=new ProgressBar(BrowserActivity.this,null,android.R.attr.progressBarStyleHorizontal);
             frame.addView(progress,-1,d(3));
             web=new WebView(BrowserActivity.this);privacy.configure(web);web.setId(R.id.browser_view);web.setSaveEnabled(false);
+            translation=new BrowserTranslation(BrowserActivity.this,web,frame,()->current==this&&foreground&&!returning,autoTranslate);
             FrameLayout viewport=new FrameLayout(BrowserActivity.this);
             viewport.addView(web,new FrameLayout.LayoutParams(-1,-1));
             frame.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
@@ -441,9 +450,11 @@ public final class BrowserActivity extends Surface {
                         java.util.Collections.singletonMap("Cache-Control","no-store"),
                         new java.io.ByteArrayInputStream(new byte[0]));
                 }
+                @Override public void onPageCommitVisible(WebView v,String location){policy.cancelClick();}
                 @Override public void onPageFinished(WebView v,String location){
                     if(location==null || !location.equals(v.getUrl()))return;
                     if(!failed)policy.endEntry();
+                    if(!failed&&allowed(location))translation.loaded(location);
                     if(scroll>0){int y=scroll;scroll=0;v.post(()->v.scrollTo(0,y));}
                     v.evaluateJavascript(DENY_NOTIFICATIONS,null);
                     String domain=android.net.Uri.parse(location).getHost();
@@ -453,6 +464,7 @@ public final class BrowserActivity extends Surface {
                             :HIDE_ADS,null);
                 }
                 @Override public void onPageStarted(WebView v,String location,android.graphics.Bitmap icon){
+                    translation.reset();
                     if(current==Tab.this)video.hide();
                     if(!allowed(location))return;
                     String domain=android.net.Uri.parse(location).getHost();
@@ -469,7 +481,7 @@ public final class BrowserActivity extends Surface {
                     if(!r.isForMainFrame()||isFinishing()||isDestroyed()||!tabs.contains(Tab.this))return;
                     String url=r.getUrl().toString();
                     if(!allowed(url))return;
-                    failed=true;policy.endEntry();
+                    failed=true;policy.endEntry();policy.cancelClick();
                     failedGet="GET".equalsIgnoreCase(r.getMethod())?url:null;
                     if(failedGet==null){Toast.makeText(BrowserActivity.this,R.string.browser_error,Toast.LENGTH_LONG).show();return;}
                     String why=switch(e.getErrorCode()){
@@ -512,7 +524,7 @@ public final class BrowserActivity extends Surface {
                 pageBack();
             });
         }
-        private void pageBack(){if(web.canGoBack())web.goBack();else minimize();}
+        private void pageBack(){policy.cancelClick();if(web.canGoBack())web.goBack();else minimize();}
         private void saveSite(){
             String address=web.getUrl();
             if(!allowed(address))return;
@@ -542,6 +554,7 @@ public final class BrowserActivity extends Surface {
             }),16);});
         }
         void destroy(){
+            translation.reset();
             video.focus(web,false);
             if(prompt!=null)prompt.dismiss();
             clearNotice();

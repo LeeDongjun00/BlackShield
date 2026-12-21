@@ -135,7 +135,7 @@ final class Inspector {
         String known=deny(root.hash);
         if(!ComicPage.type(name).isEmpty()||root.pdf!=null||name.toLowerCase(Locale.ROOT).endsWith(".pdf")){
             JSONObject row=verdict(root,reference,false,null);
-            classify(root,row,budget,extract==-1?stage:null);
+            classify(root,row,budget,PageStage.forPage(stage,-1,extract));
             entries.put(row);return result;
         }
         if(known==null && Arrays.equals(Arrays.copyOf(root.head,6),new byte[]{55,122,-68,-81,39,28})){
@@ -210,7 +210,7 @@ final class Inspector {
             if((manifest||apkName) && root.size>256L*MIB)throw new IOException("APK 정밀 검사 한도는 256 MiB입니다.");
             JSONObject row=memberVerdict(part,reference,reader);
             if(!apkName&&!manifest){
-                classify(part,row,budget,extract==index?stage:null);
+                classify(part,row,budget,PageStage.forPage(stage,index,extract));
                 entries.put(row);
                 if(part.zip()&&HOLD.equals(row.optString("state"))&&!ComicPage.unsafeName(path)&&
                     ComicPage.type(path).isEmpty()&&!path.toLowerCase(Locale.ROOT).endsWith(".pdf"))
@@ -257,6 +257,7 @@ final class Inspector {
     }
     private static final class Budget {
         int entries,other;
+        long conversionTime=java.util.concurrent.TimeUnit.MINUTES.toNanos(20);
         long bytes=MAX_TOTAL,pixels=4_000_000_000L;
         void count(String name,boolean directory)throws IOException{
             checkBudget();
@@ -289,6 +290,12 @@ final class Inspector {
             row.put("state",HOLD).put("reason","이미지 크기 한도 초과 또는 빈 파일");
             if(part.capture!=null&&!part.iso()&&!part.rom()&&!part.zip()){
                 budget.pixels-=ComicPage.inspect(row,type,part.capture.data(),part.capture.size(),budget.pixels,stage);
+                if(stage instanceof PageStage pages&&row.has("pngSha")){
+                    pages.finish(row);
+                    long extra=Math.min(pages.encodeTime(),budget.conversionTime);
+                    budget.conversionTime-=extra;
+                    DEADLINE.set(DEADLINE.get()+extra);
+                }
                 checkBudget();
             }else if(part.zip()||part.rom())row.put("reason","이미지로 위장한 다른 형식");
         }else if(!ComicPage.signature(part.head).isEmpty()){
@@ -319,7 +326,7 @@ final class Inspector {
                 Part child=archivePart(zip,name,id,budget.bytes,null,writer);
                 budget.consume(entry,child);
                 JSONObject row=memberVerdict(child,"",reader);
-                classify(child,row,budget,extract==id?stage:null);
+                classify(child,row,budget,PageStage.forPage(stage,id,extract));
                 if(PASS.equals(row.optString("state")))row.put("state",HOLD).put("reason","내부 압축의 이미지 외 항목은 격리 유지");
                 if(child.zip()&&HOLD.equals(row.optString("state")))row.put("reason","중첩 깊이 한도 · 내부 미검사");
                 row.put("parentSha",parent.hash).put("name",clean(parent.name)+" › "+clean(name));
