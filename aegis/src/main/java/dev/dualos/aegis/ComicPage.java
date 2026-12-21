@@ -115,6 +115,7 @@ final class ComicPage {
             if(stage!=null){
                 var digest=Inspector.digest();
                 var out=new DigestOutputStream(stage,digest);
+                if(stage instanceof PageStage pages)pages.begin();
                 if(!bitmap.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("PNG 변환 실패");
                 out.flush();row.put("pngSha",Inspector.hex(digest.digest()));
             }

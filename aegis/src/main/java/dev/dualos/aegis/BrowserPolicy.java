@@ -69,10 +69,25 @@ final class BrowserPolicy {
         }
         return result;
     }
-    private long until;
-    void clicked(String url,long now){clicked=url;until=now+3000;}
+    private long clickedAt;
+    private int downloadRedirects;
+    void clicked(String url,long now){
+        clicked=url;clickedAt=now;downloadRedirects=0;
+    }
+    void cancelClick(){clicked=null;}
+    private boolean liveClick(long now){
+        return clicked!=null&&now>=clickedAt&&now-clickedAt<=(downloadRedirects==0?3000:10000);
+    }
+    boolean followRedirect(String url,long now){
+        if(!liveClick(now)||downloadRedirects>=6){
+            cancelClick();return false;
+        }
+        downloadRedirects++;
+        clicked=url;
+        return true;
+    }
     boolean consume(String url,long now){
-        boolean valid=clicked!=null && clicked.equals(url) && now<=until;
+        boolean valid=liveClick(now)&&clicked.equals(url);
         clicked=null;
         return valid;
     }

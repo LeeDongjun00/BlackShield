@@ -12,6 +12,7 @@
             <intent-filter android:label="@string/share"><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https"/><data android:mimeType="application/octet-stream"/><data android:mimeType="application/zip"/><data android:mimeType="application/vnd.android.package-archive"/></intent-filter>
         </activity>
         <activity android:name=".BrowserActivity" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" android:exported="false"/>
+        <service android:name=".PngService" android:foregroundServiceType="dataSync" android:exported="false"/>
         <service android:name=".TransferService" android:foregroundServiceType="dataSync" android:exported="false"/>
         <service android:name=".ScanService" android:exported="false" android:isolatedProcess="true"/>
     </application>

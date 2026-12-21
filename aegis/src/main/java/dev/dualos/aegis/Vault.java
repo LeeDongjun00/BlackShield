@@ -62,6 +62,7 @@ final class Vault {
         }
     }
     volatile Listener listener;
+    volatile int pngTotal,pngDone;
     volatile String transferText="";
     private final Runnable updateTransfer=()->{
         Listener target=listener;
@@ -305,6 +306,9 @@ final class Vault {
         return "지문 "+count+"개 갱신 · 지난 파일 "+flagged+"개 일치 · 반출 이력 "+exported+"개";
     }
     private JSONObject inspect(String id,String name,String ref,int index,File stage)throws Exception{
+        return inspect(id,name,ref,index,stage,null,null);
+    }
+    JSONObject inspect(String id,String name,String ref,int index,File stage,int[] pages,IPageProgress progress)throws Exception{
         CountDownLatch latch=new CountDownLatch(1);IInspect[] remote=new IInspect[1];
         ServiceConnection link=new ServiceConnection(){
             public void onServiceConnected(ComponentName n,IBinder b){remote[0]=IInspect.Stub.asInterface(b);latch.countDown();}
@@ -317,7 +321,9 @@ final class Vault {
             ParcelFileDescriptor in=ParcelFileDescriptor.open(data(id),ParcelFileDescriptor.MODE_READ_ONLY);
             ParcelFileDescriptor out=stage==null?null:ParcelFileDescriptor.open(stage,ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_TRUNCATE|ParcelFileDescriptor.MODE_WRITE_ONLY)){
             if(!latch.await(12,TimeUnit.SECONDS)||remote[0]==null)throw new IOException("검사기 연결 시간 초과");
-            return ReportTransport.unpack(remote[0].inspect(in,name,ref,index,out,scratch),work);
+            String response=pages==null?remote[0].inspect(in,name,ref,index,out,scratch)
+                :remote[0].pages(in,name,ref,pages,out,scratch,progress);
+            return ReportTransport.unpack(response,work);
         }finally{work.delete();context.unbindService(link);}
     }
     String export(String id,int index,Uri dest)throws Exception{
@@ -350,17 +356,22 @@ final class Vault {
             try(InputStream in=context.getContentResolver().openInputStream(dest)){
                 if(in==null||!outputHash.equals(Inspector.copy(in,null,Inspector.MAX_FILE)))throw new IOException("저장 결과 검증 실패 · 격리 원본 보존");
             }
-            JSONObject receipts=rec.optJSONObject("exports");if(receipts==null)receipts=new JSONObject();
-            receipts.put(hash,System.currentTimeMillis());rec.put("exports",receipts);
-            if(image){
-                JSONObject outputs=rec.optJSONObject("pngExports");
-                if(outputs==null)outputs=new JSONObject();
-                JSONObject history=outputs.optJSONObject(hash);
-                if(history==null)history=new JSONObject();
-                history.put(outputHash,true);outputs.put(hash,history);rec.put("pngExports",outputs);
-            }
-            row.put("exported",true);save(rec);return "저장한 복사본의 SHA-256이 일치합니다.";
+            receipt(rec,row,outputHash);save(rec);return "저장한 복사본의 SHA-256이 일치합니다.";
         }finally{stage.delete();}
+    }
+    static void receipt(JSONObject rec,JSONObject row,String outputHash)throws Exception{
+        String hash=row.getString("sha");
+        boolean image=ComicPage.IMAGE.equals(row.optString("state"));
+        JSONObject receipts=rec.optJSONObject("exports");if(receipts==null)receipts=new JSONObject();
+        receipts.put(hash,System.currentTimeMillis());rec.put("exports",receipts);
+        if(image){
+            JSONObject outputs=rec.optJSONObject("pngExports");
+            if(outputs==null)outputs=new JSONObject();
+            JSONObject history=outputs.optJSONObject(hash);
+            if(history==null)history=new JSONObject();
+            history.put(outputHash,true);outputs.put(hash,history);rec.put("pngExports",outputs);
+        }
+        row.put("exported",true);
     }
     static JSONObject find(JSONArray rows,int index)throws Exception{
         for(int i=0;i<rows.length();i++){JSONObject r=rows.getJSONObject(i);if(r.getInt("index")==index)return r;}

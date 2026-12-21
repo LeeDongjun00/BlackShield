@@ -45,6 +45,101 @@ public class VaultFlowTest {
         ScanService service=Robolectric.buildService(ScanService.class).create().get();
         shadow.setComponentNameAndServiceForBindService(new ComponentName(app,ScanService.class),service.onBind(null));
     }
+    static class Album extends ContentProvider {
+        final java.util.Map<Long,ContentValues> values=new java.util.HashMap<>();
+        long next;
+        boolean corrupt;
+        public boolean onCreate(){return true;}
+        public String getType(Uri uri){return "image/png";}
+        File file(long id){return new File(getContext().getCacheDir(),"album"+id);}
+        public Uri insert(Uri uri,ContentValues v){
+            assertEquals(1,v.getAsInteger("is_pending").intValue());
+            values.put(++next,new ContentValues(v));
+            return ContentUris.withAppendedId(uri,next);
+        }
+        public int delete(Uri uri,String sel,String[] args){
+            long id=ContentUris.parseId(uri);values.remove(id);file(id).delete();return 1;
+        }
+        public int update(Uri uri,ContentValues v,String sel,String[] args){
+            values.get(ContentUris.parseId(uri)).putAll(v);return 1;
+        }
+        public android.database.Cursor query(Uri uri,String[] columns,String sel,String[] args,String sort){
+            var c=new android.database.MatrixCursor(columns);
+            values.forEach((k,v)->{
+                if(args[0].equals(v.getAsString("relative_path"))&&v.getAsInteger("is_pending")==0)
+                    c.addRow(new Object[]{k,v.getAsString("_display_name")});
+            });
+            return c;
+        }
+        public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
+            File file=file(ContentUris.parseId(uri));
+            if(corrupt&&mode.equals("r"))throw new FileNotFoundException();
+            return ParcelFileDescriptor.open(file,ParcelFileDescriptor.parseMode(mode));
+        }
+    }
+    Album album(){
+        Album provider=new Album();
+        var info=new android.content.pm.ProviderInfo();info.authority="media";
+        provider.attachInfo(vault.context,info);
+        ShadowContentResolver.registerProviderInternal("media",provider);
+        return provider;
+    }
+    @Test public void selectedPagesAreVerifiedAndReusedAcrossBatches()throws Exception{
+        Album sink=album();
+        byte[] jpeg=ComicTest.picture("jpg");
+        byte[] data=ComicTest.zip("one.jpg",jpeg,"fake.jpg","MZunsafe".getBytes(),"two.jpg",jpeg,
+            "inside.zip",ComicTest.zip("three.jpg",jpeg));
+        run(()->vault.receive(new ByteArrayInputStream(data),"Test Album.zip","local",data.length));
+        String id=vault.lastId;
+        var pages=PngBatch.images(vault.load(id).getJSONArray("items"));
+        assertEquals(3,pages.size());
+        int last=pages.get(2).getInt("index");
+        assertThrows(IOException.class,()->new PngBatch(vault,id).save(new int[]{1},(p,n,t)->true));
+        assertEquals(8,run(()->new PngBatch(vault,id).preview(last)).getWidth());
+        assertTrue(sink.values.isEmpty());
+        String result=run(()->new PngBatch(vault,id).save(new int[]{last,0},(p,n,t)->true));
+        assertTrue(result,result.contains("2장 저장"));
+        assertEquals("001.png",sink.values.get(1L).getAsString("_display_name"));
+        assertEquals("003.png",sink.values.get(2L).getAsString("_display_name"));
+        assertEquals("Pictures/BlackShield/Test Album/",sink.values.get(1L).getAsString("relative_path"));
+        assertEquals("png",ComicPage.signature(java.nio.file.Files.readAllBytes(sink.file(2).toPath())));
+        assertEquals(0,sink.values.get(1L).getAsInteger("is_pending").intValue());
+        result=run(()->new PngBatch(vault,id).save(new int[]{0,2,last},(p,n,t)->true));
+        assertTrue(result,result.contains("1장 저장"));
+        assertEquals(3,sink.values.size());
+        assertEquals("002.png",sink.values.get(3L).getAsString("_display_name"));
+        assertArrayEquals(data,java.nio.file.Files.readAllBytes(vault.data(id).toPath()));
+    }
+    @Test public void foregroundSaveRunsWithoutAnActivityAndCanRetry()throws Exception{
+        Album sink=album();
+        byte[] jpeg=ComicTest.picture("jpg");
+        byte[] data=ComicTest.zip("one.jpg",jpeg,"two.jpg",jpeg);
+        assertTrue(vault.start("테스트 수신",()->vault.receive(new ByteArrayInputStream(data),"pages.zip","local",data.length)));
+        run(()->vault.worker.submit(()->true).get());
+        assertEquals("",vault.phase);
+        String id=vault.lastId;
+        var intent=new Intent(vault.context,PngService.class).putExtra("record",id).putExtra("pages",new int[]{0,1});
+        for(int attempt=0;attempt<2;attempt++){
+            var service=Robolectric.buildService(PngService.class).create();
+            service.get().onStartCommand(intent,0,1);
+            long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            while(!vault.phase.isEmpty()&&System.nanoTime()<end){ShadowLooper.idleMainLooper();Thread.sleep(10);}
+            assertEquals("",vault.phase);
+            assertEquals(vault.message,2,sink.values.size());
+            if(attempt==1)assertTrue(vault.message,vault.message.contains("이미 저장"));
+            service.destroy();
+        }
+    }
+    @Test public void failedPublishRemovesPendingImageAndKeepsOriginal()throws Exception{
+        Album sink=album();sink.corrupt=true;
+        byte[] png=ComicTest.picture("png");
+        run(()->vault.receive(new ByteArrayInputStream(png),"sample.png","local",png.length));
+        String id=vault.lastId;
+        assertThrows(ExecutionException.class,()->run(()->new PngBatch(vault,id).save(new int[]{-1},(p,n,t)->true)));
+        assertEquals(1,sink.next);assertTrue(sink.values.isEmpty());
+        assertFalse(vault.load(id).has("exports"));
+        assertArrayEquals(png,java.nio.file.Files.readAllBytes(vault.data(id).toPath()));
+    }
     @After public void close(){worker.shutdownNow();vault.phase="";}
     <T>T run(Callable<T> job)throws Exception {
         Future<T> result=worker.submit(job);

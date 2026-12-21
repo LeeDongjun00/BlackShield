@@ -67,6 +67,35 @@ public class ComicTest {
         for(int n=0;n<16;n++)assertEquals(ComicPage.IMAGE,rows.getJSONObject(n).getString("state"));
         assertEquals(Inspector.hex(Inspector.digest().digest(out.toByteArray())),rows.getJSONObject(15).getString("pngSha"));
     }
+    @Test public void stagesSeventyTwoOf188InOnePass()throws Exception{
+        Object[] entries=new Object[376];int[] picks=new int[72];
+        for(int i=0;i<188;i++){
+            entries[i*2]="page"+i+".jpg";entries[i*2+1]=picture("jpg");
+            if(i<72)picks[i]=i*2;
+        }
+        File stage=dir.newFile();List<Integer> counts=new ArrayList<>();
+        JSONArray rows;
+        try(var out=new FileOutputStream(stage)){
+            rows=scan(zip(entries),"album.zip",-2,new PageStage(out,picks,new IPageProgress.Stub(){
+                public boolean converted(int n){counts.add(n);return true;}
+            }));
+        }
+        assertEquals(188,rows.length());assertEquals(72,counts.size());assertEquals(72,(int)counts.get(71));
+        long offset=0;
+        for(int i=0;i<188;i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(i>=144||i%2==1){assertFalse(row.has("pngSha"));continue;}
+            assertEquals(offset,row.getLong("pngOffset"));
+            PngBatch.verify(row,row,stage.length(),Collections.emptySet());
+            PngBatch.copyPage(stage,row,null);offset+=row.getLong("pngBytes");
+        }
+        assertEquals(offset,stage.length());
+        var row=rows.getJSONObject(0);
+        assertThrows(IOException.class,()->PngBatch.verify(row,row,stage.length(),Set.of(row.getString("pngSha"))));
+        try(var file=new RandomAccessFile(stage,"rw")){file.write(0);}
+        assertThrows(IOException.class,()->PngBatch.copyPage(stage,row,null));
+        assertFalse(PngBatch.folder("../../unsafe.zip").contains(".."));
+    }
     @Test public void singleAndMixed()throws Exception{
         byte[] png=picture("png"),jpg=picture("jpg");
         assertEquals(ComicPage.IMAGE,first(png,"1.PNG").getString("state"));

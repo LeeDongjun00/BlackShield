@@ -25,9 +25,24 @@ public final class MainActivity extends Surface implements Vault.Listener {
     private boolean largest;
     private boolean follow;
     private ScrollView scroll;
-    private TextView transferLabel;
+    private TextView transferLabel,selectionLabel;
+    private ProgressBar progressBar;
+    private final Set<Integer> picked=new LinkedHashSet<>();
+    private String selectionId="";
+    private void selectionCount(){
+        if(selectionLabel==null)return;
+        selectionLabel.setText(picked.isEmpty()?"저장할 이미지를 선택하세요":"선택한 "+picked.size()+"장 PNG 저장");
+        selectionLabel.setEnabled(!picked.isEmpty());
+        selectionLabel.setAlpha(picked.isEmpty()?.55f:1f);
+    }
+    private void updateBar(){
+        if(progressBar==null)return;
+        int total=vault.pngTotal;
+        progressBar.setIndeterminate(total==0);
+        if(total>0){progressBar.setMax(total);progressBar.setProgress(vault.pngDone);}
+    }
     @Override public void transferChanged(String text){
-        if(transferLabel!=null)transferLabel.setText(text);
+        if(transferLabel!=null)transferLabel.setText(text);updateBar();
     }
     private Dialog downloadPrompt;
     private Vault.DownloadApproval shownDownload;
@@ -40,6 +55,10 @@ public final class MainActivity extends Surface implements Vault.Listener {
         if(state!=null){
             tab=state.getString("tab","home");selected=state.getString("sel","");filter=state.getString("filter","전체");
             exportId=state.getString("export","");exportIndex=state.getInt("member",-2);follow=state.getBoolean("follow");
+            selectionId=state.getString("selectionId","");
+            int[] selectedPages=state.getIntArray("picked");
+            if(selectedPages!=null)for(int i:selectedPages)picked.add(i);
+            resultPage=state.getInt("resultPage");resultFilter=state.getInt("resultFilter");
             linkDraft=state.getString("linkDraft","");
             search=state.getString("search","");largest=state.getBoolean("largest");inboxOffset=state.getInt("offset");
         }
@@ -68,6 +87,8 @@ public final class MainActivity extends Surface implements Vault.Listener {
         super.onSaveInstanceState(b);b.putString("tab",tab);b.putString("sel",selected);b.putString("filter",filter);
         b.putString("export",exportId);b.putInt("member",exportIndex);b.putBoolean("follow",follow);
         if(!BrowserPrivacy.enabled(this))b.putString("linkDraft",linkInput==null?linkDraft:linkInput.getText().toString());
+        b.putString("selectionId",selectionId);b.putIntArray("picked",picked.stream().mapToInt(Integer::intValue).toArray());
+        b.putInt("resultPage",resultPage);b.putInt("resultFilter",resultFilter);
         b.putString("search",search);b.putBoolean("largest",largest);b.putInt("offset",inboxOffset);
     }
     @Override public void changed(){
@@ -105,11 +126,12 @@ public final class MainActivity extends Surface implements Vault.Listener {
             v.setPadding(a.left,a.top,a.right,a.bottom);return in;});
         setContentView(frame);scroll=new ScrollView(this);scroll.setFillViewport(true);
         body=box(false);pad(body,20,20);scroll.setVerticalScrollBarEnabled(false);scroll.addView(body);frame.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        transferLabel=null;
+        transferLabel=null;progressBar=null;selectionLabel=null;
+        if(!selectionId.equals(selected)){selectionId="";picked.clear();}
         if(!vault.phase.isEmpty()){LinearLayout busy=panel();
             transferLabel=label(vault.transferText.isEmpty()?vault.phase:vault.transferText,16,MINT,true);
             add(busy,transferLabel,0);
-            ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setIndeterminate(true);add(busy,p,8);add(body,busy,0);}
+            progressBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);updateBar();add(busy,progressBar,8);add(body,busy,0);}
         if(!vault.message.isEmpty()){
             LinearLayout banner=box(true);pad(banner,14,4);banner.setBackground(shape(WELL,0,16));weight(banner,label(vault.message,15,FG,false));
             banner.addView(tool(R.drawable.ic_close,"메시지 닫기",()->{vault.message="";render();}),d(48),d(48));add(body,banner,6);
@@ -456,6 +478,55 @@ public final class MainActivity extends Surface implements Vault.Listener {
         }
         return visible.subList(resultPage*PAGE_SIZE,Math.min(visible.size(),(resultPage+1)*PAGE_SIZE));
     }
+    private void saveImages(String id,int[] indices){
+        if(indices.length==0)return;
+        if(!vault.phase.isEmpty()){info("작업 진행 중",vault.phase);return;}
+        try{PngService.start(this,id,indices);}
+        catch(RuntimeException e){info("저장을 시작하지 못했어요","앱을 화면에 열고 다시 시도하세요.");return;}
+        picked.clear();selectionId="";scroll=null;render();
+    }
+    private void imageActions(JSONObject rec,List<JSONObject> pages,int total){
+        String id=rec.optString("id");
+        boolean choosing=id.equals(selectionId);
+        LinearLayout card=featurePanel();
+        add(card,label("이미지 "+pages.size()+"장",20,FG,true),0);
+        if(total>pages.size())add(card,label("이미지 외 "+(total-pages.size())+"개는 저장에서 제외",14,AMBER,false),6);
+        add(card,label("원본은 격리하고 새 PNG만 갤러리에 저장해요. 같은 파일은 건너뜁니다.",14,MUTED,false),8);
+        add(card,label(PngBatch.folder(rec.optString("name")),13,MINT,true),8);
+        if(!choosing){
+            add(card,button("전체 "+pages.size()+"장 PNG 저장",R.drawable.ic_down,true,()->
+                saveImages(id,pages.stream().mapToInt(p->p.optInt("index")).toArray())),14);
+            if(pages.size()>1)add(card,button("직접 선택해서 저장",0,false,()->{
+                selectionId=id;picked.clear();resultFilter=1;page(0);
+            }),8);
+        }else{
+            picked.retainAll(pages.stream().map(p->p.optInt("index")).collect(java.util.stream.Collectors.toSet()));
+            add(card,label("다음 페이지로 이동해도 선택은 유지돼요.",14,FG,false),10);
+            LinearLayout bar=box(true);pad(bar,16,8);bar.setBackgroundColor(PANEL);
+            bar.addView(tool(R.drawable.ic_close,"선택 취소",()->{picked.clear();selectionId="";resultFilter=0;page(0);}),d(48),d(48));
+            gap(bar,8);selectionLabel=label("",15,BG,true);
+            selectionLabel.setMinimumHeight(d(50));selectionLabel.setGravity(Gravity.CENTER);
+            touch(selectionLabel,ACCENT,0,14,()->saveImages(id,picked.stream().mapToInt(Integer::intValue).toArray()));
+            weight(bar,selectionLabel);selectionCount();frame.addView(bar,-1,-2);
+        }
+        add(body,card,12);
+    }
+    private void previewPage(JSONObject rec,JSONObject row,int number){
+        String id=rec.optString("id");int index=row.optInt("index");
+        if(!vault.phase.isEmpty()){info("작업 진행 중",vault.phase);return;}
+        vault.start("이미지 "+number+" 미리보기 준비 중",()->{
+            android.graphics.Bitmap bitmap=new PngBatch(vault,id).preview(index);
+            vault.main.post(()->{
+                if(isFinishing()||isDestroyed()||vault.listener!=this||!id.equals(selected)){bitmap.recycle();return;}
+                sheet("이미지 "+number+" 미리보기","원본 격리 유지 · 갤러리에 저장하거나 위치를 직접 선택하세요.",(b,d)->{
+                    ImageView view=new ImageView(this);view.setAdjustViewBounds(true);view.setImageBitmap(bitmap);add(b,view,8);
+                    add(b,button("이 이미지 1장 저장",R.drawable.ic_down,true,()->{d.dismiss();saveImages(id,new int[]{index});}),12);
+                    add(b,button("다른 위치에 저장",0,false,()->{d.dismiss();export(rec,row);}),8);
+                });
+            });
+            return "";
+        });
+    }
     void detail(JSONObject rec){
         String id=rec.optString("id");LinearLayout h=box(true);h.addView(tool(R.drawable.ic_back,"격리함으로",()->go("vault","")),d(48),d(48));
         if(rec.optBoolean("exportAlert"))add(body,label("이전에 반출한 파일에서 위험 지문이 확인됐습니다.",16,RED,true),8);
@@ -466,6 +537,8 @@ public final class MainActivity extends Surface implements Vault.Listener {
         JSONArray rows=rec.optJSONArray("items");
         if(rows==null){add(body,label(rec.optString("error","검사 미완료"),16,AMBER,true),24);}
         else {
+            List<JSONObject> images=PngBatch.images(rows);
+            if(!images.isEmpty()&&!rec.has("error"))imageActions(rec,images,rows.length());
             add(body,label("검사 결과  "+rows.length(),16,MUTED,true),22);
             if(rows.length()>0&&rows.length()<=PAGE_SIZE&&!rec.has("error"))add(body,button("AI에 물어볼 내용 복사",0,false,()->copyReport(rec,rows)),8);
             for(JSONObject r:pageRows(rows)){
@@ -474,7 +547,21 @@ public final class MainActivity extends Surface implements Vault.Listener {
                 touch(card,PANEL,0,18,()->item(rec,r));
                 if(r.optBoolean("exported"))add(card,label("저장 검증 완료",14,MINT,true),6);
                 if(Inspector.PASS.equals(r.optString("state")))add(card,button("복사본 저장",R.drawable.ic_down,true,()->export(rec,r)),12);
-                if(ComicPage.IMAGE.equals(r.optString("state")))add(card,button("이 페이지만 PNG로 저장",R.drawable.ic_down,true,()->export(rec,r)),12);
+                if(ComicPage.IMAGE.equals(r.optString("state"))&&!rec.has("error")){
+                    int index=r.optInt("index"),number=images.indexOf(r)+1;
+                    if(selectionId.equals(id)){
+                        CheckBox pick=new CheckBox(this);pick.setTextColor(FG);pick.setMinimumHeight(d(48));
+                        pick.setText(number+"번 이미지 선택");pick.setChecked(picked.contains(index));
+                        pick.setOnCheckedChangeListener((v,checked)->{if(checked)picked.add(index);else picked.remove(index);selectionCount();});
+                        add(card,pick,8);
+                    }
+                    LinearLayout actions=box(true);
+                    weight(actions,button("미리보기",0,false,()->previewPage(rec,r,number)));
+                    if(!selectionId.equals(id)){
+                        gap(actions,8);weight(actions,button("이 이미지 1장 저장",0,false,()->saveImages(id,new int[]{index})));
+                    }
+                    add(card,actions,10);
+                }
                 add(body,card,9);
             }
         }

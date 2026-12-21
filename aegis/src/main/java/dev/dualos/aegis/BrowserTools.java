@@ -15,8 +15,10 @@ final class BrowserTools {
     private final BrowserFilter filter;
     private final String url,domain;
     private final Runnable downloads,levels;
+    private final BrowserTranslation translation;
 
-    BrowserTools(BrowserActivity activity,WebView web,BrowserFilter filter,String url,Runnable downloads,Runnable levels){
+    BrowserTools(BrowserActivity activity,WebView web,BrowserFilter filter,String url,Runnable downloads,Runnable levels,BrowserTranslation translation){
+        this.translation=translation;
         a=activity;
         this.web=web;
         this.filter=filter;
@@ -68,7 +70,10 @@ final class BrowserTools {
                 (b,dialog)->a.add(b,a.button("사이트별 강도 설정",R.drawable.ic_filter,true,()->{
                     dialog.dismiss();if(current())levels.run();
                 }),16)));
-            a.add(body,first,16);a.add(body,second,10);a.add(body,third,10);
+            LinearLayout languages=a.box(true);
+            tile(languages,d,R.drawable.ic_translate,a.ACCENT,"페이지 번역",()->translation.menu(false));
+            tile(languages,d,R.drawable.ic_gallery,a.MINT,"화면 글자 번역",()->translation.menu(true));
+            a.add(body,languages,16);a.add(body,first,10);a.add(body,second,10);a.add(body,third,10);
             a.add(body,a.button("HTTPS 연결 보호 · "+BrowserNetwork.label(),R.drawable.ic_route,false,()->{
                 d.dismiss();BrowserNetwork.panel(a);
             }),12);

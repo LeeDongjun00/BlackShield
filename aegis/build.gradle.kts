@@ -22,8 +22,8 @@ android {
         applicationId = if (providers.gradleProperty("deviceLab").isPresent) "dev.dualos.aegis.lab" else "dev.dualos.aegis"
         minSdk = 30
         targetSdk = 36
-        versionCode = 20
-        versionName = "1.3.1"
+        versionCode = 22
+        versionName = "1.4.1"
     }
     sourceSets["test"].java.srcDir("src/checks/java")
     sourceSets["androidTest"].java.srcDir("src/checks/java")
@@ -40,6 +40,9 @@ android {
     }
 }
 dependencies {
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
     val webkit = rootProject.file(".tools/webkit-1.14.0.aar")
     if (gradle.startParameter.isOffline && webkit.exists()) {
         check(MessageDigest.getInstance("SHA-256").digest(webkit.readBytes()).joinToString("") { "%02x".format(it) } == "265604786ea1c9679e3f860f7f13072375c141f46db9092ed8ef5ecd599a516d")

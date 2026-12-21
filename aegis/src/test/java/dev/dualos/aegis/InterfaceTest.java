@@ -101,6 +101,28 @@ public class InterfaceTest {
         assertFalse(request.accepted);assertEquals(0,request.answer.getCount());
         vault.pendingDownload=null;activity.changed();
     }
+    @Test public void imagePickerKeepsChoicesAcrossPages()throws Exception{
+        var a=Robolectric.buildActivity(MainActivity.class).setup().get();
+        String id=java.util.UUID.randomUUID().toString();
+        var rows=new org.json.JSONArray();
+        for(int i=0;i<32;i++)rows.put(new org.json.JSONObject().put("index",i).put("state","image").put("name","p"+i+".jpg"));
+        Vault.get(a).save(new org.json.JSONObject().put("id",id).put("name","pictures.zip").put("items",rows));
+        a.go("vault",id);
+        View root=a.getWindow().getDecorView();
+        assertNotNull(find(root,"전체 32장 PNG 저장"));
+        assertNotNull(find(root,"이 이미지 1장 저장"));
+        ((View)find(root,"직접 선택해서 저장").getParent()).performClick();
+        find(root,"1번 이미지 선택").performClick();
+        ((View)find(root,"다음").getParent()).performClick();
+        find(root,"31번 이미지 선택").performClick();
+        assertNotNull(find(root,"선택한 2장 PNG 저장"));
+        ((View)find(root,"이전").getParent()).performClick();
+        assertTrue(((android.widget.CheckBox)find(root,"1번 이미지 선택")).isChecked());
+        find(root,"선택한 2장 PNG 저장").performClick();
+        org.robolectric.shadows.ShadowApplication app=Shadow.extract(a.getApplication());
+        var intent=app.getNextStartedService();
+        assertArrayEquals(new int[]{0,30},intent.getIntArrayExtra("pages"));
+    }
     View find(View v,String text){
         if(v instanceof TextView && text.contentEquals(((TextView)v).getText()))return v;
         if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++){View r=find(g.getChildAt(i),text);if(r!=null)return r;}
@@ -250,10 +272,13 @@ public class InterfaceTest {
         return request(url,main,false);
     }
     private android.webkit.WebResourceRequest request(String url,boolean main,boolean gesture){
+        return request(url,main,gesture,!gesture);
+    }
+    private android.webkit.WebResourceRequest request(String url,boolean main,boolean gesture,boolean redirect){
         return new android.webkit.WebResourceRequest(){
             public android.net.Uri getUrl(){return android.net.Uri.parse(url);}
             public boolean isForMainFrame(){return main;}
-            public boolean isRedirect(){return true;}
+            public boolean isRedirect(){return redirect;}
             public boolean hasGesture(){return gesture;}
             public String getMethod(){return "GET";}
             public java.util.Map<String,String> getRequestHeaders(){return java.util.Collections.emptyMap();}
@@ -376,6 +401,22 @@ public class InterfaceTest {
         assertTrue(BrowserPolicy.ask("x","y",true,true));
         assertFalse(BrowserPolicy.ask("x","X.",false,true));
     }
+    @Test public void translationChoicesSurviveBrowserToolChanges(){
+        var intent=new android.content.Intent().putExtra("url","https://example.org/book");
+        var a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
+        for(String mode:new String[]{"페이지 번역","화면 글자 번역"}){
+            control(a.getWindow().getDecorView(),"브라우저 도구").performClick();
+            var tools=org.robolectric.shadows.ShadowDialog.getLatestDialog().getWindow().getDecorView();
+            ((View)find(tools,mode).getParent()).performClick();
+            Dialog panel=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            var root=panel.getWindow().getDecorView();
+            assertNotNull(find(root,"일본어 → 한국어"));
+            assertNotNull(find(root,"영어 → 한국어"));
+            assertEquals(mode.equals("페이지 번역"),find(root,"example.org 자동 번역 · 브라우저 종료까지")!=null);
+            panel.dismiss();
+        }
+        a.closeAll();
+    }
     @Test public void toolsLaunchGalleryAndHoldAutomaticDownload(){
         var intent=new android.content.Intent().putExtra("url","https://example.org/game");
         var a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
@@ -456,6 +497,57 @@ public class InterfaceTest {
         assertTrue(client.shouldOverrideUrlLoading(web,request(target,true,true)));
         find(root,"이번만 이동").performClick();
         assertEquals(target,web.getUrl());
+    }
+    @Test public void clickedDownloadFollowsHttpsRedirectsUntilConfirmed(){
+        var intent=new android.content.Intent().putExtra("url","https://example.org/game");
+        var a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
+        android.webkit.WebView web=a.findViewById(R.id.browser_view);
+        var client=web.getWebViewClient();
+        String target="https://cdn.example.net/export.php?token=abc";
+        assertFalse(client.shouldOverrideUrlLoading(web,request("https://example.org/download",true,true)));
+        assertFalse(client.shouldOverrideUrlLoading(web,request("https://example.org/prepare",true)));
+        assertFalse(client.shouldOverrideUrlLoading(web,request(target,true)));
+        ShadowWebView browser=Shadow.extract(web);
+        browser.getDownloadListener().onDownloadStart(target,"Agent","attachment; filename=book.zip","application/zip",128);
+        assertNull(a.takeDownload());
+        var dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertTrue(dialog.isShowing());
+        ((View)find(dialog.getWindow().getDecorView(),"격리함에 받기").getParent()).performClick();
+        assertEquals(target,a.takeDownload().getStringExtra("url"));
+        a.closeAll();
+    }
+    @Test public void redirectsCannotRenewOrReuseDownloadClick(){
+        var p=new BrowserPolicy();
+        assertFalse(p.followRedirect("b",0));
+        p.clicked("a",0);
+        assertFalse(p.followRedirect("b",3001));
+        p.clicked("a",0);
+        assertTrue(p.followRedirect("b",2900));
+        assertTrue(p.followRedirect("b",9000));
+        assertFalse(p.followRedirect("c",10001));
+        assertFalse(p.consume("c",10002));
+        p.clicked("a",0);
+        for(int i=1;i<=6;i++)assertTrue(p.followRedirect("b",i));
+        assertFalse(p.followRedirect("b",7));
+        assertFalse(p.consume("b",8));
+        p.clicked("a",0);
+        assertTrue(p.followRedirect("b",1));
+        assertTrue(p.consume("b",9999));
+        assertFalse(p.consume("b",10000));
+    }
+    @Test public void scriptOrCommittedDocumentCannotInheritClick(){
+        var intent=new android.content.Intent().putExtra("url","https://example.org/game");
+        var a=Robolectric.buildActivity(BrowserActivity.class,intent).setup().get();
+        android.webkit.WebView web=a.findViewById(R.id.browser_view);
+        var client=web.getWebViewClient();
+        String start="https://example.org/download",target="https://cdn.example.net/file";
+        assertFalse(client.shouldOverrideUrlLoading(web,request(start,true,true)));
+        assertFalse(client.shouldOverrideUrlLoading(web,request(start,true,false,false)));
+        assertTrue(client.shouldOverrideUrlLoading(web,request(target,true)));
+        assertFalse(client.shouldOverrideUrlLoading(web,request(start,true,true)));
+        client.onPageCommitVisible(web,start);
+        assertTrue(client.shouldOverrideUrlLoading(web,request(target,true)));
+        a.closeAll();
     }
     @Test public void browserConfirmsHttpsAttachmentBeforeReturningIt(){
         var intent=new android.content.Intent().putExtra("url","https://example.org/game");
