@@ -18,7 +18,14 @@ public final class TransferService extends Service {
         context.startForegroundService(new Intent(context,TransferService.class).putExtra("url",url)
             .putExtra("page",page).putExtra("agent",agent).putExtra("game",game).putExtra("expectedName",expected));
     }
+    private boolean running;
+    private int lastStart;
+    private void reject(){
+        android.widget.Toast.makeText(this,"진행 중인 작업이 끝나면 다시 요청하세요.",android.widget.Toast.LENGTH_SHORT).show();
+    }
     @Override public int onStartCommand(Intent intent,int flags,int id){
+        lastStart=id;
+        if(running){reject();return START_NOT_STICKY;}
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"격리 다운로드",NotificationManager.IMPORTANCE_LOW));
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class)
@@ -27,11 +34,22 @@ public final class TransferService extends Service {
             .setContentTitle(getString(R.string.share)).setContentText("진행 상황 보기").setContentIntent(open).setOngoing(true).build());
         Vault vault=Vault.get(this);
         if(intent==null||intent.getStringExtra("url")==null){stopSelf();return START_NOT_STICKY;}
+        running=true;
         if(!vault.start("격리 다운로드 준비 중",()->{
             try{return vault.download(intent.getStringExtra("url"),intent.getStringExtra("page"),intent.getStringExtra("agent"),
                 intent.getBooleanExtra("game",false),intent.getStringExtra("expectedName"));}
-            finally{stopSelf();}
-        })&&vault.activeConnection==null)stopSelf();
+            finally{
+                new android.os.Handler(getMainLooper()).post(()->{
+                    running=false;
+                    stopSelfResult(lastStart);
+                });
+            }
+        })){
+            running=false;
+            reject();
+            stopSelfResult(id);
+            return START_NOT_STICKY;
+        }
         return START_REDELIVER_INTENT;
     }
     @Override public void onTimeout(int id,int type){Vault.get(this).pauseDownload();stopSelf();}

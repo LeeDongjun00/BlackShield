@@ -124,10 +124,41 @@ public class VaultFlowTest {
                 for(String name:new String[]{"001.png","002.png"}){
                     try(var in=zip.getInputStream(zip.getEntry(name))){assertEquals("png",ComicPage.signature(in.readAllBytes()));}
                 }
-            }finally{book.file.delete();}
+            }
+            assertFalse(vault.load(id).has("exports"));
+            var state=new Bundle();
+            state.putString("bookName",book.file.getName());
+            state.putInt("bookRequest",1001);
+            var delivery=new BookDelivery();
+            delivery.restore(state);
+            Bundle saved=new Bundle();
+            delivery.save(saved);
+            var restored=new BookDelivery();
+            restored.restore(saved);
+            assertFalse(restored.result(vault,1002,-1));
+            assertTrue(restored.result(vault,1001,attempt==0?0:-1));
+            assertFalse(restored.result(vault,1001,-1));
+            run(()->vault.worker.submit(()->true).get());
+            assertEquals(attempt==1,vault.load(id).has("exports"));
+            assertFalse(book.file.exists());
+            assertFalse(BookDelivery.pending(vault,book.file.getName()).exists());
             if(attempt==0)first=book.hash;else assertEquals(first,book.hash);
         }
         assertArrayEquals(data,java.nio.file.Files.readAllBytes(vault.data(id).toPath()));
+    }
+    @Test public void receivedBookCanRetryAfterReceiptWriteFailure()throws Exception{
+        byte[] data=ComicTest.zip("one.png",ComicTest.picture("png"));
+        run(()->vault.receive(new ByteArrayInputStream(data),"retry.zip","local",data.length));
+        String id=vault.lastId;
+        BookTransfer book=run(()->new PngBatch(vault,id).book((p,n,t)->true));
+        JSONObject original=vault.load(id);
+        vault.save(new JSONObject().put("id",id).put("items",new JSONArray()));
+        assertThrows(Exception.class,()->BookDelivery.finish(vault,book.file.getName(),true));
+        assertFalse(vault.load(id).has("exports"));
+        vault.save(original);
+        BookDelivery.retry(vault);
+        run(()->vault.worker.submit(()->true).get());
+        assertTrue(vault.load(id).has("exports"));
     }
     @Test public void foregroundSaveRunsWithoutAnActivityAndCanRetry()throws Exception{
         Album sink=album();

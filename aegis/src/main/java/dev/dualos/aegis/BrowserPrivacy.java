@@ -99,7 +99,7 @@ final class BrowserPrivacy {
         Switch option=new Switch(a);
         option.setText(title);option.setTextColor(a.FG);option.setMinHeight(a.d(50));
         option.setEnabled(enabled);option.setChecked(prefs.getBoolean(key,false));
-        option.setOnCheckedChangeListener((v,on)->{prefs.edit().putBoolean(key,on).apply();a.protect();});
+        option.setOnCheckedChangeListener((v,on)->{if("private".equals(key))a.clearStartDraft();prefs.edit().putBoolean(key,on).apply();a.protect();});
         a.add(body,option,2);
         return option;
     }

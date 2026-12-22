@@ -64,7 +64,36 @@ final class BrowserShortcuts {
         String key=Inspector.hex(Inspector.digest().digest(address.getBytes(StandardCharsets.UTF_8)));
         return new File(new File(app.getFilesDir(),"site-icons"),key+".png");
     }
-    void reset(String address){new AtomicFile(file(address)).delete();}
+    private static final android.util.LruCache<String,Bitmap> cache=new android.util.LruCache<>(32);
+    private static final java.util.concurrent.ExecutorService loader=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
+    private static final Map<String,Object> revisions=new WeakHashMap<>();
+    private static synchronized Object revision(String key){
+        return revisions.computeIfAbsent(key,k->new Object());
+    }
+    private static synchronized void invalidate(String key){
+        cache.remove(key);
+        revisions.remove(key);
+    }
+    private static synchronized void publish(String key,Object version,Bitmap image,java.util.function.Consumer<Bitmap> callback){
+        if(version!=revision(key))return;
+        if(image!=null)cache.put(key,image);
+        callback.accept(image);
+    }
+    void reset(String address){
+        new AtomicFile(file(address)).delete();
+        invalidate(address);
+    }
+    void loadIcon(String address,java.util.function.Consumer<Bitmap> callback){
+        Object version=revision(address);
+        Bitmap hit=cache.get(address);
+        if(hit!=null){main.post(()->publish(address,version,hit,callback));return;}
+        loader.execute(()->{
+            if(version!=revision(address))return;
+            Bitmap bitmap=icon(address);
+            main.post(()->publish(address,version,bitmap,callback));
+        });
+    }
     Bitmap icon(String address){
         File path=file(address);
         return path.isFile()?BitmapFactory.decodeFile(path.getPath()):null;
@@ -93,6 +122,7 @@ final class BrowserShortcuts {
             try{
                 if(!icon.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("아이콘 저장 실패");
                 target.finishWrite(out);
+            invalidate(address);
             }catch(IOException|RuntimeException e){target.failWrite(out);throw e;}
         }finally{source.recycle();icon.recycle();}
     }

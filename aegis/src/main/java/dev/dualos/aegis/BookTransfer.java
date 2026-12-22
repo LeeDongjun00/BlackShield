@@ -26,6 +26,8 @@ final class BookTransfer {
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("전송 공간 오류");
         File[] old=dir.listFiles((d,n)->n.startsWith("pages-")&&n.endsWith(".cbz"));
         if(old!=null)for(File f:old)if(f.lastModified()<System.currentTimeMillis()-86400000L)f.delete();
+        File[] stale=c.getFilesDir().listFiles((d,n)->n.matches("pages-[-0-9]+[.]cbz[.]pending"));
+        if(stale!=null)for(File f:stale)if(f.lastModified()<System.currentTimeMillis()-86400000L)f.delete();
         File file=File.createTempFile("pages-",".cbz",dir);
         var digest=Inspector.digest();
         try{

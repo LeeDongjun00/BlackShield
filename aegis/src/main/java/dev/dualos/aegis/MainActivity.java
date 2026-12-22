@@ -21,17 +21,9 @@ public final class MainActivity extends Surface implements Vault.Listener {
     private String linkDraft="";
     private EditText linkInput;
     private int exportIndex=-2;
-    private String outgoing="";
+    private final BookDelivery delivery=new BookDelivery();
     private void sendReadyBook(){
-        if(vault.listener!=this||guard.blocked()||!vault.phase.isEmpty()||vault.readyBook==null)return;
-        BookTransfer book=vault.readyBook;
-        vault.readyBook=null;
-        try{
-            outgoing=book.file.getName();
-            startActivityForResult(book.intent(this),141);
-        }catch(RuntimeException error){
-            outgoing="";book.file.delete();vault.message="만화카페 링크를 열 수 없어요. 설치 상태를 확인하세요.";
-        }
+        if(vault.listener==this&&!guard.blocked()&&vault.phase.isEmpty())delivery.send(this,vault);
     }
     @Override void onUnlocked(){sendReadyBook();}
     private int inboxOffset;
@@ -65,16 +57,16 @@ public final class MainActivity extends Surface implements Vault.Listener {
     };
 
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);startPage=new BrowserStart(this,state);BrowserPrivacy.sweep();vault=Vault.get(this);getOnBackPressedDispatcher().addCallback(this,navigateBack);
+        super.onCreate(state);startPage=new BrowserStart(this,state);BrowserPrivacy.sweep();vault=Vault.get(this);BookDelivery.retry(vault);getOnBackPressedDispatcher().addCallback(this,navigateBack);
         if(state!=null){
             tab=state.getString("tab","home");selected=state.getString("sel","");filter=state.getString("filter","전체");
             exportId=state.getString("export","");exportIndex=state.getInt("member",-2);follow=state.getBoolean("follow");
-            outgoing=state.getString("outgoing","");
+            delivery.restore(state);
             selectionId=state.getString("selectionId","");
             int[] selectedPages=state.getIntArray("picked");
             if(selectedPages!=null)for(int i:selectedPages)picked.add(i);
             resultPage=state.getInt("resultPage");resultFilter=state.getInt("resultFilter");
-            linkDraft=state.getString("linkDraft","");
+            if(!BrowserPrivacy.enabled(this))linkDraft=state.getString("linkDraft","");
             search=state.getString("search","");largest=state.getBoolean("largest");inboxOffset=state.getInt("offset");
         }
         if(state==null){
@@ -102,7 +94,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
         super.onSaveInstanceState(b);startPage.save(b);b.putString("tab",tab);b.putString("sel",selected);b.putString("filter",filter);
         b.putString("export",exportId);b.putInt("member",exportIndex);b.putBoolean("follow",follow);
         if(!BrowserPrivacy.enabled(this))b.putString("linkDraft",linkInput==null?linkDraft:linkInput.getText().toString());
-        b.putString("outgoing",outgoing);
+        delivery.save(b);
         b.putString("selectionId",selectionId);b.putIntArray("picked",picked.stream().mapToInt(Integer::intValue).toArray());
         b.putInt("resultPage",resultPage);b.putInt("resultFilter",resultFilter);
         b.putString("search",search);b.putBoolean("largest",largest);b.putInt("offset",inboxOffset);
@@ -136,7 +128,10 @@ public final class MainActivity extends Surface implements Vault.Listener {
     }
     void render(){
         startPage.detach();
-        if(linkInput!=null){linkDraft=linkInput.getText().toString();linkInput=null;}
+        if(linkInput!=null){
+            linkDraft=BrowserPrivacy.enabled(this)?"":linkInput.getText().toString();
+            linkInput=null;
+        }
         navigateBack.setEnabled(!selected.isEmpty()||!tab.equals("home"));
         int oldY=scroll==null?0:scroll.getScrollY();
         frame=box(false);frame.setBackgroundColor(BG);frame.setOnApplyWindowInsetsListener((v,in)->{
@@ -683,10 +678,16 @@ public final class MainActivity extends Surface implements Vault.Listener {
                 if(error==null)dialog.dismiss();else{err.setText(error);err.setVisibility(View.VISIBLE);field.requestFocus();}}),12);
         });
     }
+    void clearStartDraft(){
+        startPage.clearDraft();
+        linkDraft="";
+        if(linkInput!=null)linkInput.setText("");
+    }
     void download(String url,String page,String agent,boolean game,String expected){
         if(!vault.phase.isEmpty()){info("작업 진행 중",vault.phase);return;}
         follow=true;vault.lastId="";
-        TransferService.start(this,url,page,agent,game,expected);
+        try{TransferService.start(this,url,page,agent,game,expected);}
+        catch(RuntimeException e){follow=false;info("다운로드 시작 실패","앱을 다시 열고 시도하세요.");}
     }
     void info(String title,String text){sheet(title,text,(b,d)->add(b,button("확인",0,true,d::dismiss),18));}
     void vaultInfo(){sheet("격리함 안내","파일 한도 2 GiB · APK 256 MiB\n원본 목록은 크기와 SHA-1로 식별합니다. 서명된 규칙을 가져오면 보관 파일과 반출 이력을 다시 검사합니다.",(b,d)->
@@ -703,11 +704,7 @@ public final class MainActivity extends Surface implements Vault.Listener {
     @Override protected void onActivityResult(int req,int code,Intent result){
         super.onActivityResult(req,code,result);
         if(req==BrowserStart.ICON){startPage.picked(code==RESULT_OK&&result!=null?result.getData():null);return;}
-        if(req==141){
-            if(outgoing.matches("pages-[0-9]+[.]cbz"))new File(BookTransfer.directory(this),outgoing).delete();
-            outgoing="";vault.message=code==RESULT_OK?"만화카페 링크 책장에 저장됐어요.":"책을 추가하지 못했어요. 다시 시도하세요.";
-            return;
-        }
+        if(delivery.result(vault,req,code))return;
         if(code!=RESULT_OK||result==null)return;
         if(result.getData()==null)return;Uri uri=result.getData();
         if(!"content".equals(uri.getScheme())){info("파일 접근 오류","문서 제공자의 파일을 선택하세요.");return;}

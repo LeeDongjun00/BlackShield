@@ -148,8 +148,7 @@ final class PngBatch {
             String title=folder.substring("Pictures/BlackShield/".length(),folder.length()-1);
             BookTransfer book=BookTransfer.pack(vault.context,stage,checked,title,progress);
             try{
-                for(int i=0;i<pages.size();i++)Vault.receipt(rec,pages.get(i),checked.get(i).getString("pngSha"));
-                vault.save(rec);
+                BookDelivery.prepare(vault,book,rec.getString("id"),pages,checked);
                 return book;
             }catch(Exception failure){book.file.delete();throw failure;}
         }finally{stage.delete();}

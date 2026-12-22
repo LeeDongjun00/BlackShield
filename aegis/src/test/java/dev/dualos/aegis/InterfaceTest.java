@@ -14,6 +14,34 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class) @Config(sdk=35)
 public class InterfaceTest {
+    @Test public void duplicateDownloadDoesNotStopRunningService()throws Exception{
+        var service=Robolectric.buildService(TransferService.class).create().get();
+        var running=TransferService.class.getDeclaredField("running");
+        running.setAccessible(true);
+        running.setBoolean(service,true);
+        assertEquals(Service.START_NOT_STICKY,service.onStartCommand(new android.content.Intent(),0,2));
+        assertTrue(running.getBoolean(service));
+        org.robolectric.shadows.ShadowService shadow=Shadow.extract(service);
+        assertFalse(shadow.isStoppedBySelf());
+    }
+    @Test public void privateDraftDoesNotCrossModes()throws Exception{
+        var a=Robolectric.buildActivity(MainActivity.class).setup().get();
+        var prefs=a.getSharedPreferences("browser",0);
+        prefs.edit().putBoolean("private",true).apply();
+        var composer=MainActivity.class.getDeclaredField("linkInput");
+        composer.setAccessible(true);
+        ((EditText)composer.get(a)).setText("https://secret.example/home");
+        a.go("browser","");
+        View root=a.getWindow().getDecorView();
+        EditText input=(EditText)control(root,"브라우저 URL");
+        input.setText("https://secret.example/private");
+        assertFalse(input.isSaveEnabled());
+        a.go("home","");
+        prefs.edit().putBoolean("private",false).apply();
+        assertEquals("",((EditText)composer.get(a)).getText().toString());
+        a.go("browser","");
+        assertEquals("",((EditText)control(root,"브라우저 URL")).getText().toString());
+    }
     @Test public void videoCompatibilityIsPerHost(){
         var a=Robolectric.buildActivity(BrowserActivity.class,new android.content.Intent().putExtra("url","https://one.example/")).setup().get();
         var root=a.getWindow().getDecorView();
@@ -243,7 +271,11 @@ public class InterfaceTest {
         icons.setIcon(site.toString(),input);
         assertEquals(160,icons.icon(site.toString()).getWidth());
         assertEquals(160,icons.icon(site.toString()).getHeight());
+        var stale=new java.util.concurrent.atomic.AtomicBoolean();
+        icons.loadIcon(site.toString(),bitmap->stale.set(true));
         saved.remove(site);
+        org.robolectric.shadows.ShadowLooper.idleMainLooper();
+        assertFalse(stale.get());
         assertNull(icons.icon(site.toString()));
     }
     @Test public void dashboardRoutesAndBrowserDoesNotSaveAddress(){

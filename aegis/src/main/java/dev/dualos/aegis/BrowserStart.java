@@ -21,6 +21,7 @@ final class BrowserStart {
     private final BrowserShortcuts sites;
     private String editing="",draft="";
     private EditText field;
+    private boolean privateField;
     BrowserStart(MainActivity a,Bundle state){
         this.a=a;saved=new SavedSites(a);sites=new BrowserShortcuts(a);
         if(state!=null){
@@ -30,10 +31,17 @@ final class BrowserStart {
     }
     void save(Bundle state){
         state.putString("siteIcon",editing);
-        if(!BrowserPrivacy.enabled(a))state.putString("startDraft",value());
+        if(!privateField&&!BrowserPrivacy.enabled(a))state.putString("startDraft",value());
     }
     private String value(){return field==null?draft:field.getText().toString();}
-    void detach(){draft=value();field=null;}
+    void clearDraft(){
+        draft="";
+        if(field!=null)field.setText("");
+    }
+    void detach(){
+        if(privateField||BrowserPrivacy.enabled(a))clearDraft();else draft=value();
+        field=null;
+    }
     static URL address(String text)throws IOException{
         String input=text.trim();
         if(!input.isEmpty()&&(!input.contains(":")||input.matches("^[a-zA-Z0-9.-]+:[0-9]+(/.*)?$")))input="https://"+input;
@@ -80,7 +88,10 @@ final class BrowserStart {
             a.add(body,a.label("두 번 이상 직접 연 사이트는 도메인만 여기에 표시돼요.",13,a.MUTED,false),22);
         }
         LinearLayout row=a.box(true);row.setBackgroundColor(a.PANEL);a.pad(row,14,12);
+        privateField=hidden;
+        if(hidden)draft="";
         field=a.linkField("사이트 주소 입력",draft,InputType.TYPE_TEXT_VARIATION_URI);
+        field.setSaveEnabled(false);
         field.setContentDescription("브라우저 URL");
         field.setImeOptions(EditorInfo.IME_ACTION_GO|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         field.setOnEditorActionListener((v,action,event)->{
@@ -110,19 +121,21 @@ final class BrowserStart {
         LinearLayout tile=a.box(false);tile.setGravity(Gravity.CENTER_HORIZONTAL);a.pad(tile,2,6);
         String title=site==null?"추가":site.title();
         String url=site==null?"":site.address().toString();
-        Bitmap image=site==null?null:sites.icon(url);
         ImageView icon=a.icon(site==null?R.drawable.ic_plus:R.drawable.ic_globe,0);
         if(site==null){
             icon.setBackground(a.shape(a.WELL,a.LINE,20));icon.setColorFilter(a.ACCENT);a.pad(icon,17,17);
-        }else if(image==null){
+        }else{
             int[] colors={0xff3971cf,0xff0f827d,0xff7752bb,0xffac596d,0xff336984,0xff4464a6};
             int color=colors[Math.floorMod(site.address().getHost().hashCode(),colors.length)];
             GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{Color.rgb(
                 Color.red(color)+38,Color.green(color)+38,Color.blue(color)+38),color});
             bg.setCornerRadius(a.d(20));icon.setBackground(bg);icon.setColorFilter(Color.WHITE);a.pad(icon,14,14);
-        }else{
-            icon.setBackground(a.shape(a.WELL,0,20));icon.setClipToOutline(true);
-            icon.setImageBitmap(image);icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            sites.loadIcon(url,image->{
+                if(image==null||a.isDestroyed())return;
+                icon.clearColorFilter();a.pad(icon,0,0);
+                icon.setBackground(a.shape(a.WELL,0,20));icon.setClipToOutline(true);
+                icon.setImageBitmap(image);icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            });
         }
         tile.addView(icon,a.d(62),a.d(62));
         TextView label=a.label(title,13,a.FG,true);label.setGravity(Gravity.CENTER);
@@ -175,9 +188,12 @@ final class BrowserStart {
                 dialog.dismiss();
             }catch(ActivityNotFoundException e){editing="";a.info("이미지 선택 불가","파일 선택 앱이 필요해요.");}
         }),8);
-        if(sites.icon(url)!=null)a.add(b,a.button("기본 아이콘으로 복원",R.drawable.ic_globe,false,()->{
-            sites.reset(url);dialog.dismiss();a.render();
-        }),8);
+        sites.loadIcon(url,image->{
+            if(image==null||!dialog.isShowing()||a.isDestroyed())return;
+            a.add(b,a.button("기본 아이콘으로 복원",R.drawable.ic_globe,false,()->{
+                sites.reset(url);dialog.dismiss();a.render();
+            }),8);
+        });
     }
     void picked(Uri uri){
         String target=editing;editing="";
